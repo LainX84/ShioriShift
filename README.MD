@@ -1,0 +1,326 @@
+<p align="center">
+  <img src="docs/logo.png" width="96" alt="ShioriShift logo"/>
+</p>
+
+<h1 align="center">ShioriShift</h1>
+
+<p align="center">
+  Translate EPUB books with AI models running <b>on your own PC</b> — or through cloud APIs.<br/>
+  Traduci libri EPUB con modelli di intelligenza artificiale <b>sul tuo PC</b> — o tramite API cloud.
+</p>
+
+<p align="center">
+  <b>v1.0.0</b> · Python 3.11+ · Windows / Linux / macOS · by <a href="https://github.com/LainX84">LainX84</a><br/>
+  <a href="#english">English</a> · <a href="#italiano">Italiano</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/LainX84/ShioriShift/actions/workflows/tests.yml"><img src="https://github.com/LainX84/ShioriShift/actions/workflows/tests.yml/badge.svg" alt="Tests"/></a>
+  <a href="https://github.com/LainX84/ShioriShift/releases/latest"><img src="https://img.shields.io/github/v/release/LainX84/ShioriShift" alt="Release"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"/></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/en/03-progress.png" width="860" alt="Translation in progress"/>
+</p>
+
+---
+
+<a id="english"></a>
+## 🇬🇧 English
+
+### What it does
+
+ShioriShift turns an EPUB into a translated EPUB while keeping **structure, images, CSS, table of contents
+and inline formatting** (italics, bold, links, anchors) exactly as they were. It is designed to work well with the
+models you can actually run at home, including **MoE models** that fit in an 8 GB GPU thanks to expert offloading.
+
+- **Built-in engine** – no Ollama or LM Studio required. The app downloads the official
+  [llama.cpp](https://github.com/ggml-org/llama.cpp) build for your GPU (CUDA, Vulkan, Metal or CPU) and runs it for you.
+- **Models from Hugging Face** – recommended models are downloaded in one click (resumable downloads), or import any
+  `.gguf` file you already have. Everything lives in the `LLM/` folder.
+- **Hardware-aware suggestions** – GPU, VRAM, RAM and CPU are detected and every model gets a fit and speed estimate.
+- **MoE ready** – models such as *Gemma 4 26B-A4B* or *Qwen 3.6 35B-A3B* keep their experts in system RAM, so a
+  26-35B model runs on an 8 GB GPU with 32 GB of RAM.
+- **Other engines** – Ollama, LM Studio, any OpenAI-compatible server, or cloud APIs (OpenAI, Google Gemini,
+  Anthropic, DeepSeek, Mistral, OpenRouter, Groq).
+- **Reliable pipeline** – batched segments, retries, automatic fixes and a final report: a single bad answer never
+  stops the book. Interrupted jobs resume instantly thanks to the translation memory.
+- **Story context & glossary** – narrator, character genders and terminology are fed to the model only when they
+  appear in the passage, for correct grammatical agreement and consistent names.
+- **Fix what the report lists** – a side-by-side editor shows original and translation of every flagged segment;
+  corrections go straight into the EPUB and are remembered for future translations.
+- **Book queue** – add several volumes and let them translate one after another.
+- **Translation-specific models** – TranslateGemma is used with its own official prompt format.
+- **Measured speeds** – benchmark your models on your PC instead of relying on estimates.
+- **Italian / English interface**, **light / dark / system theme**.
+
+### The name
+
+**ShioriShift** started out as *LocalBook Translator*, a plain description of what the program does. The new name
+comes from two words:
+
+- **Shiori** (栞) is Japanese for *bookmark*: the small ribbon or card you leave between the pages to remember where
+  you stopped.
+- **Shift** is the move from one language to another: the same book, the same pages, in a new language.
+
+The icon brings the two together: an open book with a pink bookmark, where the left page has vertical columns
+like Japanese writing and the right page has horizontal lines like Western text.
+
+### Screenshots
+
+| Translate | Models |
+|---|---|
+| ![Book loaded](docs/screenshots/en/02-book.png) | ![Recommended models](docs/screenshots/en/05-models.png) |
+| **Engine** | **Story context** |
+| ![Engine](docs/screenshots/en/06-engine.png) | ![Story context](docs/screenshots/en/07-context.png) |
+| **Glossary** | **Settings** |
+| ![Glossary](docs/screenshots/en/08-glossary.png) | ![Settings](docs/screenshots/en/09-settings.png) |
+| **Fix the report** | **Book queue** |
+| ![Correction editor](docs/screenshots/en/12-editor.png) | ![Book queue](docs/screenshots/en/13-queue.png) |
+
+<sub>Screenshots taken with the included public-domain demo book (*Alice's Adventures in Wonderland*, chapter I).</sub>
+
+### Quick start
+
+**Ready-made executable** – download the archive for your system from the
+[latest release](https://github.com/LainX84/ShioriShift/releases/latest) (Windows, Linux, macOS Intel, macOS Apple Silicon), extract it and start
+`ShioriShift`. No Python needed.
+- *macOS*: the app is not signed by Apple. The first time, right-click **ShioriShift.app → Open → Open**
+  (or run `xattr -dr com.apple.quarantine ShioriShift.app`). Data is stored in `~/Library/Application Support/ShioriShift`.
+- *Linux*: if the window does not open, install the Qt XCB libraries (Debian/Ubuntu: `sudo apt install libxcb-cursor0`).
+
+**From source**
+
+1. Install [Python 3.11 or newer](https://www.python.org/downloads/) (on Windows tick *“Add python.exe to PATH”*).
+2. Double-click **`ShioriShift.pyw`**. The first time it creates a `venv` folder and installs the
+   dependencies (a few minutes), then the interface opens. From then on it starts immediately.
+3. **Models** → *Install llama.cpp*, then download the model marked **★ Recommended for your PC**.
+4. **Translate** → drop an EPUB, choose the languages, press **Start translation**.
+
+The same two last steps apply to the executable.
+   The result is saved next to the original as `Title [IT].epub` (plus a `_report.txt` if some segments need a look).
+
+Optional but recommended: **Story context → Analyze the book** before translating.
+Try it right away with `example/Alice in Wonderland (demo).epub`.
+
+### Which model?
+
+| Hardware | Suggested model | Notes |
+|---|---|---|
+| 8 GB GPU + 32 GB RAM | Gemma 4 26B-A4B (MoE) | best quality/speed balance |
+| 8 GB GPU + 16 GB RAM | Gemma 4 12B or Qwen 3.5 9B | the 9B fits fully in VRAM |
+| 12-16 GB GPU | Gemma 4 26B-A4B / gpt-oss 20B | mostly on GPU |
+| 24 GB GPU | Gemma 4 31B | best local quality |
+| No GPU | Gemma 4 E4B | slow: consider a cloud API |
+
+The *Models* page computes this on your real hardware. Speeds are estimates until you press *Measure speed* or
+translate a book with that model: from then on the measured value is shown. *TranslateGemma 12B* (8 GB GPU) is an
+alternative trained only for translation: one segment at a time, without glossary or story context.
+
+### Folder layout
+
+```
+ShioriShift/
+├── ShioriShift.pyw   ← start here (double-click)
+├── app/                       ← source code
+├── LLM/                       ← models (.gguf) and llama.cpp engine (_engine/)
+├── example/                   ← demo book and story contexts
+├── docs/                      ← logo and screenshots
+├── config/  cache/  logs/  epub_context/   ← created at first run (settings, memory, logs)
+└── README.MD · ARCHITECTURE.md · SPEC.MD · TASKS.md · CHANGELOG.md · CONTRIBUTING.md
+```
+
+### Privacy
+
+With the built-in engine, Ollama or LM Studio nothing leaves your computer. With a cloud API the book text is sent
+to the provider you choose. API keys are stored locally in `config/secrets.json` (excluded from git) or can be passed
+via environment variables `SHIORISHIFT_<SERVICE>_API_KEY`.
+
+### Development
+
+```bash
+python -m venv venv && venv\Scripts\activate     # Linux/macOS: source venv/bin/activate
+pip install -r requirements.txt pytest ruff
+pytest                     # automated tests, no model needed
+ruff check app             # lint
+python "ShioriShift.pyw"
+pyinstaller ShioriShift.spec   # executable for the current system in dist/ (Windows: ./build.ps1)
+```
+
+GitHub Actions runs the tests on Windows, Linux and macOS for every push and pull request. Pushing a tag such as
+`v1.0.0` builds the executables for all four platforms and publishes them in a GitHub release.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Troubleshooting
+
+- **llama-server exits while loading** – the model does not fit: lower the context (Engine page) or choose a smaller
+  model. Full log: `logs/llama-server.log`.
+- **Slow** – check on the *Models* page that the mode is “Fully on GPU” or “MoE: GPU + RAM”; update the NVIDIA driver.
+- **Segments in the report** – usually formatting tags lost by small models: the text is translated and the
+  formatting was fixed automatically.
+- **Error 400 with LM Studio** – raise the model “Context Length” in LM Studio to at least 8192.
+
+### Credits
+
+Created by **[LainX84](https://github.com/LainX84)**. Inference by llama.cpp (MIT), UI with Qt / PySide6 (LGPL).
+Models are downloaded from Hugging Face and each one keeps its own license.
+
+### License
+
+ShioriShift is free software released under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-or-later):
+you can use, study, share and modify it; modified versions you distribute must stay under the same license.
+
+---
+
+<a id="italiano"></a>
+## 🇮🇹 Italiano
+
+### Cosa fa
+
+ShioriShift trasforma un EPUB in un EPUB tradotto mantenendo **struttura, immagini, CSS, indice e
+formattazione** (corsivi, grassetti, link, ancore) esattamente com'erano. È pensato per funzionare bene con i modelli
+che si possono davvero usare a casa, compresi i **modelli MoE** che entrano in una GPU da 8 GB grazie all'offload
+degli esperti.
+
+- **Motore integrato** – niente Ollama o LM Studio obbligatori. Il programma scarica la build ufficiale di
+  [llama.cpp](https://github.com/ggml-org/llama.cpp) per la tua GPU (CUDA, Vulkan, Metal o CPU) e la gestisce da solo.
+- **Modelli da Hugging Face** – i modelli consigliati si scaricano con un clic (download riprendibili), oppure importi
+  un file `.gguf` che hai già. Tutto sta nella cartella `LLM/`.
+- **Suggerimenti in base all'hardware** – rileva GPU, VRAM, RAM e CPU e stima compatibilità e velocità di ogni modello.
+- **Pronto per i MoE** – modelli come *Gemma 4 26B-A4B* o *Qwen 3.6 35B-A3B* tengono gli esperti nella RAM di
+  sistema: un modello da 26-35B gira su una GPU da 8 GB con 32 GB di RAM.
+- **Altri motori** – Ollama, LM Studio, qualsiasi server OpenAI-compatibile o API cloud (OpenAI, Google Gemini,
+  Anthropic, DeepSeek, Mistral, OpenRouter, Groq).
+- **Pipeline affidabile** – segmenti a lotti, nuovi tentativi, correzioni automatiche e report finale: una risposta
+  sbagliata non ferma mai il libro. I lavori interrotti riprendono all'istante grazie alla memoria di traduzione.
+- **Contesto della storia e glossario** – narratore, genere dei personaggi e terminologia vengono passati al modello
+  solo quando compaiono nel passaggio, per concordanze corrette e nomi coerenti.
+- **Correggi ciò che il report segnala** – un editor affiancato mostra originale e traduzione di ogni segmento
+  segnalato; le correzioni finiscono direttamente nell'EPUB e vengono ricordate per le traduzioni future.
+- **Coda di libri** – aggiungi più volumi e lasciali tradurre uno dopo l'altro.
+- **Modelli specifici per la traduzione** – TranslateGemma viene usato con il suo formato di prompt ufficiale.
+- **Velocità misurate** – misura i tuoi modelli sul tuo PC invece di affidarti alle stime.
+- **Interfaccia in italiano / inglese**, **tema chiaro / scuro / di sistema**.
+
+### Il nome
+
+**ShioriShift** è nato come *LocalBook Translator*, una semplice descrizione di quello che fa il programma. Il nuovo
+nome unisce due parole:
+
+- **Shiori** (栞) in giapponese significa *segnalibro*: il nastrino o il cartoncino che si lascia tra le pagine per
+  ricordare dove ci si è fermati.
+- **Shift** è il passaggio da una lingua all'altra: lo stesso libro, le stesse pagine, in una nuova lingua.
+
+L'icona mette insieme le due idee: un libro aperto con un segnalibro rosa, dove la pagina sinistra ha colonne
+verticali come la scrittura giapponese e quella destra righe orizzontali come un testo occidentale.
+
+### Screenshot
+
+| Traduci | Modelli |
+|---|---|
+| ![Libro caricato](docs/screenshots/it/02-book.png) | ![Modelli consigliati](docs/screenshots/it/05-models.png) |
+| **Traduzione in corso** | **Traduzione completata** |
+| ![Avanzamento](docs/screenshots/it/03-progress.png) | ![Completata](docs/screenshots/it/04-done.png) |
+| **Motore** | **Contesto storia** |
+| ![Motore](docs/screenshots/it/06-engine.png) | ![Contesto](docs/screenshots/it/07-context.png) |
+| **Tema chiaro** | **Impostazioni** |
+| ![Tema chiaro](docs/screenshots/it/10-light-models.png) | ![Impostazioni](docs/screenshots/it/09-settings.png) |
+| **Correzione del report** | **Coda di libri** |
+| ![Editor delle correzioni](docs/screenshots/it/12-editor.png) | ![Coda di libri](docs/screenshots/it/13-queue.png) |
+
+<sub>Screenshot realizzati con il libro dimostrativo di pubblico dominio incluso (*Alice nel Paese delle Meraviglie*, capitolo I).</sub>
+
+### Avvio rapido
+
+**Eseguibile pronto** – scarica l'archivio per il tuo sistema dall'[ultima release](https://github.com/LainX84/ShioriShift/releases/latest)
+(Windows, Linux, macOS Intel, macOS Apple Silicon), estrailo e avvia `ShioriShift`. Python non serve.
+- *macOS*: l'app non è firmata da Apple. La prima volta fai clic destro su **ShioriShift.app → Apri → Apri**
+  (oppure `xattr -dr com.apple.quarantine ShioriShift.app`). I dati stanno in `~/Library/Application Support/ShioriShift`.
+- *Linux*: se la finestra non si apre installa le librerie Qt XCB (Debian/Ubuntu: `sudo apt install libxcb-cursor0`).
+
+**Da sorgente**
+
+1. Installa [Python 3.11 o superiore](https://www.python.org/downloads/) (su Windows spunta *“Add python.exe to PATH”*).
+2. Doppio clic su **`ShioriShift.pyw`**. La prima volta crea la cartella `venv` e installa le dipendenze
+   (qualche minuto), poi si apre l'interfaccia. Dalle volte successive parte subito.
+3. **Modelli** → *Installa llama.cpp*, poi scarica il modello con l'etichetta **★ Consigliato per il tuo PC**.
+4. **Traduci** → trascina un EPUB, scegli le lingue e premi **Avvia traduzione**.
+
+Gli ultimi due passi valgono anche per l'eseguibile.
+   Il risultato viene salvato accanto all'originale come `Titolo [IT].epub` (più un `_report.txt` se qualche
+   segmento va controllato).
+
+Facoltativo ma consigliato: **Contesto storia → Analizza il libro** prima di tradurre.
+Puoi provare subito con `example/Alice in Wonderland (demo).epub`.
+
+### Quale modello scegliere
+
+| Hardware | Modello consigliato | Note |
+|---|---|---|
+| GPU 8 GB + RAM 32 GB | Gemma 4 26B-A4B (MoE) | miglior equilibrio qualità/velocità |
+| GPU 8 GB + RAM 16 GB | Gemma 4 12B o Qwen 3.5 9B | il 9B entra tutto in VRAM |
+| GPU 12-16 GB | Gemma 4 26B-A4B / gpt-oss 20B | in gran parte su GPU |
+| GPU 24 GB | Gemma 4 31B | massima qualità locale |
+| Senza GPU | Gemma 4 E4B | lento: valuta un'API cloud |
+
+La pagina *Modelli* fa il calcolo sul tuo hardware reale. Le velocità sono stime finché non premi *Misura velocità*
+o traduci un libro con quel modello: da quel momento viene mostrato il valore misurato. *TranslateGemma 12B*
+(GPU da 8 GB) è un'alternativa addestrata solo per tradurre: un segmento alla volta, senza glossario né contesto.
+
+### Struttura delle cartelle
+
+```
+ShioriShift/
+├── ShioriShift.pyw   ← avvio (doppio clic)
+├── app/                       ← codice sorgente
+├── LLM/                       ← modelli (.gguf) e motore llama.cpp (_engine/)
+├── example/                   ← libro dimostrativo e contesti della storia
+├── docs/                      ← logo e screenshot
+├── config/  cache/  logs/  epub_context/   ← creati al primo avvio (impostazioni, memoria, log)
+└── README.MD · ARCHITECTURE.md · SPEC.MD · TASKS.md · CHANGELOG.md · CONTRIBUTING.md
+```
+
+### Privacy
+
+Con il motore integrato, Ollama o LM Studio niente esce dal tuo computer. Con un'API cloud il testo del libro viene
+inviato al fornitore scelto. Le chiavi API restano in `config/secrets.json` (escluso da git) oppure nelle variabili
+d'ambiente `SHIORISHIFT_<SERVIZIO>_API_KEY`.
+
+### Sviluppo
+
+```bash
+python -m venv venv && venv\Scripts\activate     # Linux/macOS: source venv/bin/activate
+pip install -r requirements.txt pytest ruff
+pytest                     # test automatici, nessun modello necessario
+ruff check app             # controllo del codice
+python "ShioriShift.pyw"
+pyinstaller ShioriShift.spec   # eseguibile per il sistema in uso in dist/ (Windows: ./build.ps1)
+```
+
+GitHub Actions esegue i test su Windows, Linux e macOS a ogni push e pull request. Pubblicando un tag come `v1.0.0`
+vengono creati gli eseguibili per le quattro piattaforme e pubblicati in una release di GitHub.
+
+Vedi [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) e [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Risoluzione problemi
+
+- **llama-server si chiude durante il caricamento** – il modello non entra in memoria: riduci il contesto (pagina
+  Motore) o scegli un modello più piccolo. Log completo: `logs/llama-server.log`.
+- **Lento** – controlla nella pagina *Modelli* che la modalità sia “Tutto in GPU” o “MoE: GPU + RAM”; aggiorna il
+  driver NVIDIA.
+- **Segmenti nel report** – di solito tag di formattazione persi dai modelli piccoli: il testo è tradotto e la
+  formattazione è stata corretta automaticamente.
+- **Errore 400 con LM Studio** – porta la “Context Length” del modello in LM Studio ad almeno 8192.
+
+### Riconoscimenti
+
+Creato da **[LainX84](https://github.com/LainX84)**. Inferenza con llama.cpp (MIT), interfaccia con Qt / PySide6
+(LGPL). I modelli vengono scaricati da Hugging Face e ognuno mantiene la propria licenza.
+
+### Licenza
+
+ShioriShift è software libero distribuito con la [GNU General Public License v3.0](LICENSE) (GPL-3.0-or-later):
+puoi usarlo, studiarlo, condividerlo e modificarlo; le versioni modificate che distribuisci devono mantenere la
+stessa licenza.

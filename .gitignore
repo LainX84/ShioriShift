@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+
+# Dati locali / local data
+config/
+cache/
+logs/
+epub_context/
+debug/
+
+# Modelli e motore (troppo grandi per git) / models and engine (too big for git)
+LLM/*
+!LLM/README.md
+!LLM/.gitkeep
+*.part
+
+# Libri: solo il demo di pubblico dominio / books: only the public-domain demo
+example/*
+!example/Alice in Wonderland (demo).epub
+!example/Alice in Wonderland (demo)_story_context.json

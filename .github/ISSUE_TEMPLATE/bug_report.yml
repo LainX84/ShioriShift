@@ -1,0 +1,101 @@
+name: 🐞 Bug report / Segnalazione di un errore
+description: Something does not work as expected / Qualcosa non funziona come dovrebbe
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! Please check the *Troubleshooting* section of the README first.
+        Grazie della segnalazione! Prima dai un'occhiata alla sezione *Risoluzione problemi* del README.
+        You can write in English or Italian. / Puoi scrivere in inglese o in italiano.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Cosa è successo?
+      description: What you did, what you expected and what happened instead. / Cosa hai fatto, cosa ti aspettavi e cosa è successo invece.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Come riprodurlo
+      placeholder: |
+        1. Open the book… / Apri il libro…
+        2. Choose… / Scegli…
+        3. Press… / Premi…
+
+  - type: input
+    id: version
+    attributes:
+      label: ShioriShift version / Versione
+      description: Shown under the name in the sidebar. / È scritta sotto il nome nella barra laterale.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run it? / Come lo avvii?
+      options:
+        - Executable from GitHub Releases / Eseguibile dalle Release
+        - From source (ShioriShift.pyw) / Da sorgente
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / Sistema operativo
+      options:
+        - Windows
+        - Linux
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU, VRAM and RAM / GPU, VRAM e RAM
+      description: As shown in the Models page. / Come appare nella pagina Modelli.
+      placeholder: "NVIDIA RTX 4060 · 8 GB VRAM · 32 GB RAM"
+
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine / Motore
+      options:
+        - Built-in (llama.cpp) / Integrato
+        - Ollama
+        - LM Studio
+        - OpenAI-compatible server / Server OpenAI-compatibile
+        - Cloud API
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Model / Modello
+      placeholder: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: |
+        Log page → *Copy all*. For engine problems also attach `logs/llama-server.log`.
+        Pagina Log → *Copia tutto*. Per problemi del motore allega anche `logs/llama-server.log`.
+        ⚠️ Do not paste API keys or copyrighted book text. / Non incollare chiavi API o testo di libri protetti.
+      render: text
+
+  - type: textarea
+    id: report
+    attributes:
+      label: Translation report (optional) / Report della traduzione (facoltativo)
+      description: A few lines of `…_report.txt`, if the problem is about the translation. / Qualche riga del report, se il problema riguarda la traduzione.
+      render: text

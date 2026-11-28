@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 Troubleshooting / Risoluzione problemi
+    url: https://github.com/LainX84/ShioriShift#troubleshooting
+    about: Common problems and solutions / Problemi comuni e soluzioni
+  - name: 🔒 Security issue / Problema di sicurezza
+    url: https://github.com/LainX84/ShioriShift/security/advisories/new
+    about: Report it privately, not in a public issue / Segnalalo in privato, non in una issue pubblica

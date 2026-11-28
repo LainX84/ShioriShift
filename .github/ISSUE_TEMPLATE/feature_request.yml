@@ -1,0 +1,36 @@
+name: ✨ Feature request / Proposta di miglioramento
+description: Suggest an idea for ShioriShift / Proponi un'idea per ShioriShift
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [TASKS.md](../blob/main/TASKS.md) first: it may already be planned.
+        Controlla prima [TASKS.md](../blob/main/TASKS.md): potrebbe essere già in programma.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do? / Cosa vorresti poter fare?
+      description: The problem or need, not only the solution. / Il problema o l'esigenza, non solo la soluzione.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution / Soluzione proposta
+      description: How you imagine it working in the interface. / Come immagini che funzioni nell'interfaccia.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / Alternative
+      description: Workarounds or other tools you use today. / Soluzioni temporanee o altri strumenti che usi oggi.
+
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution / Contributo
+      options:
+        - label: I would like to work on it myself / Vorrei occuparmene io

@@ -1,0 +1,15 @@
+{
+  "title": "Alice's Adventures in Wonderland",
+  "narrator": "",
+  "narrator_gender": "unknown",
+  "point_of_view": "third_person",
+  "characters": [
+    {"name": "Alice", "gender": "female", "aliases": [], "note": "bambina curiosa, protagonista"},
+    {"name": "White Rabbit", "gender": "male", "aliases": ["Rabbit"], "note": "tradurre come «Coniglio Bianco»"},
+    {"name": "Cheshire Cat", "gender": "male", "aliases": ["Cat"], "note": "«Stregatto»"},
+    {"name": "Queen of Hearts", "gender": "female", "aliases": ["Queen"], "note": "«Regina di Cuori»"}
+  ],
+  "terms": {"White Rabbit": "Coniglio Bianco", "rabbit-hole": "tana del coniglio", "Cheshire Cat": "Stregatto"},
+  "style_notes": "Fiaba vittoriana: tono leggero e ironico, adatto anche ai ragazzi. Dialoghi con le caporali «».",
+  "summary": "Alice segue un Coniglio Bianco giù per una tana e finisce nel Paese delle Meraviglie."
+}

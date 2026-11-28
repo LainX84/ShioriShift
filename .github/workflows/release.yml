@@ -1,0 +1,96 @@
+# Eseguibili per Windows, Linux e macOS (Intel e Apple Silicon).
+# Si avvia con un tag di versione:  git tag v1.0.0 && git push origin v1.0.0
+# oppure a mano da Actions -> Release -> Run workflow (crea solo gli artefatti, senza release).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    uses: ./.github/workflows/tests.yml
+
+  build:
+    needs: test
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: ubuntu-22.04 # glibc più vecchia = compatibile con più distribuzioni
+            target: linux-x64
+          - os: macos-15-intel
+            target: macos-intel
+          - os: macos-15
+            target: macos-apple-silicon
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "pyinstaller>=6.10"
+          if [ "$RUNNER_OS" = "macOS" ]; then pip install pillow; fi  # conversione icona PNG -> ICNS
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm --clean ShioriShift.spec
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item LICENSE, README.MD dist/ShioriShift/
+          Compress-Archive -Path dist/ShioriShift -DestinationPath "ShioriShift-${{ github.ref_name }}-${{ matrix.target }}.zip"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cp LICENSE README.MD dist/ShioriShift/
+          tar -C dist -czf "ShioriShift-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" ShioriShift
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          # app non firmata: al primo avvio usare tasto destro -> Apri (vedi README)
+          ditto -c -k --sequesterRsrc --keepParent dist/ShioriShift.app "ShioriShift-${{ github.ref_name }}-${{ matrix.target }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShioriShift-${{ matrix.target }}
+          path: |
+            ShioriShift-*.zip
+            ShioriShift-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum ShioriShift-* > SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
