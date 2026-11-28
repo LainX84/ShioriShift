@@ -20,6 +20,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"/></a>
 </p>
 
+> [!IMPORTANT]
+> **For DRM-free books you legally own, for personal use only. ShioriShift does not remove or bypass DRM.**
+> See the [Disclaimer](#disclaimer).<br/>
+> **Solo per libri senza DRM che possiedi legalmente, per uso personale. ShioriShift non rimuove né aggira i DRM.**
+> Vedi le [Avvertenze legali](#avvertenze-legali).
+
 <p align="center">
   <img src="docs/screenshots/en/03-progress.png" width="860" alt="Translation in progress"/>
 </p>
@@ -161,6 +167,25 @@ See [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) and [CONTRIBUTING.md]
 - **Segments in the report** – usually formatting tags lost by small models: the text is translated and the
   formatting was fixed automatically.
 - **Error 400 with LM Studio** – raise the model “Context Length” in LM Studio to at least 8192.
+
+<a id="disclaimer"></a>
+### Disclaimer
+
+ShioriShift was born as a personal tool: its author wanted to read faster the many Japanese light novels that are
+published in English in the United States but not in Italy, bought as ebooks from online stores such as Amazon.
+
+- **Use it only with books you own.** Translate only ebooks you have legally purchased or obtained, and only for
+  your own personal reading. Do not share, publish or sell the translated files.
+- **No DRM circumvention.** ShioriShift works only on DRM-free EPUB files and refuses to open DRM-protected ones.
+  It does not remove, bypass or weaken any DRM or technical protection measure, and it never will. Methods or tools
+  to remove proprietary DRM will never be published, discussed or accepted in this project (issues, pull requests or
+  discussions asking for them will be closed).
+- **Rights.** All rights to the works belong to their respective authors, illustrators, translators, publishers and
+  other rights holders. All trademarks belong to their owners. ShioriShift is not affiliated with or endorsed by any
+  of them.
+- **No warranty.** The program is provided "as is", without warranty of any kind (see sections 15 and 16 of the
+  [license](LICENSE)). Machine translations may contain errors. Each user is responsible for complying with the laws
+  of their country and with the terms of the store where they bought the book.
 
 ### Credits
 
@@ -313,6 +338,25 @@ Vedi [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) e [CONTRIBUTING.md](
 - **Segmenti nel report** – di solito tag di formattazione persi dai modelli piccoli: il testo è tradotto e la
   formattazione è stata corretta automaticamente.
 - **Errore 400 con LM Studio** – porta la “Context Length” del modello in LM Studio ad almeno 8192.
+
+<a id="avvertenze-legali"></a>
+### Avvertenze legali
+
+ShioriShift è nato come strumento personale: l'autore voleva leggere più velocemente le molte light novel giapponesi
+pubblicate in inglese negli Stati Uniti ma non in Italia, acquistate in formato ebook dagli store online come Amazon.
+
+- **Usalo solo con libri che possiedi.** Traduci soltanto ebook che hai acquistato o ottenuto legalmente, e solo per
+  la tua lettura personale. Non condividere, pubblicare o vendere i file tradotti.
+- **Nessun aggiramento dei DRM.** ShioriShift funziona solo con EPUB senza DRM e si rifiuta di aprire quelli protetti.
+  Non rimuove, non aggira e non indebolisce alcun DRM o misura tecnologica di protezione, e non lo farà mai. Metodi o
+  strumenti per rimuovere i DRM proprietari non verranno mai pubblicati, discussi o accettati in questo progetto (le
+  issue, le pull request o le discussioni che li chiedono verranno chiuse).
+- **Diritti.** Tutti i diritti sulle opere appartengono ai rispettivi autori, illustratori, traduttori, editori e
+  altri titolari dei diritti. I marchi appartengono ai rispettivi proprietari. ShioriShift non è affiliato né
+  approvato da nessuno di loro.
+- **Nessuna garanzia.** Il programma è fornito "così com'è", senza garanzie di alcun tipo (vedi le sezioni 15 e 16
+  della [licenza](LICENSE)). Le traduzioni automatiche possono contenere errori. Ogni utente è responsabile del
+  rispetto delle leggi del proprio paese e delle condizioni dello store in cui ha acquistato il libro.
 
 ### Riconoscimenti
 

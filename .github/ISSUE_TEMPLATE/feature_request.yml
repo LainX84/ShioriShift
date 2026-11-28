@@ -8,6 +8,9 @@ body:
         Check [TASKS.md](../blob/main/TASKS.md) first: it may already be planned.
         Controlla prima [TASKS.md](../blob/main/TASKS.md): potrebbe essere già in programma.
 
+        ⚠️ Requests about removing or bypassing DRM will be closed without discussion.
+        ⚠️ Le richieste per rimuovere o aggirare i DRM verranno chiuse senza discussione.
+
   - type: textarea
     id: problem
     attributes:

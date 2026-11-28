@@ -8,6 +8,8 @@ body:
         Thanks for the report! Please check the *Troubleshooting* section of the README first.
         Grazie della segnalazione! Prima dai un'occhiata alla sezione *Risoluzione problemi* del README.
         You can write in English or Italian. / Puoi scrivere in inglese o in italiano.
+        ShioriShift only works with DRM-free EPUBs: "this book cannot be opened because of DRM" is not a bug.
+        ShioriShift funziona solo con EPUB senza DRM: "il libro non si apre per il DRM" non è un errore.
 
   - type: textarea
     id: what

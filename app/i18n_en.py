@@ -559,4 +559,7 @@ EN: dict[str, str] = {
     "{doc}: struttura diversa dall'originale, correzioni non applicate": "{doc}: structure differs from the original, corrections not applied",
     "{n} correzioni salvate in {name}.": "{n} corrections saved to {name}.",
     "{n} segmenti da controllare in {name}": "{n} segments to check in {name}",
+    "Questo EPUB è protetto da DRM. ShioriShift non rimuove né aggira le protezioni dei libri: può tradurre solo EPUB senza DRM.": "This EPUB is DRM-protected. ShioriShift does not remove or bypass book protections: it can only translate DRM-free EPUBs.",
+    "EPUB protetto da DRM": "DRM-protected EPUB",
+    "Software libero con licenza GNU GPL v3.0. Usalo solo con libri che possiedi legalmente e senza DRM: ShioriShift non rimuove né aggira alcuna protezione. Le traduzioni sono per uso personale; i diritti sulle opere restano ai rispettivi autori, editori e titolari.": "Free software under the GNU GPL v3.0. Use it only with books you legally own and that are DRM-free: ShioriShift does not remove or bypass any protection. Translations are for personal use; all rights to the works remain with their respective authors, publishers and rights holders.",
 }

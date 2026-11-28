@@ -66,6 +66,7 @@ class EpubBook:
             raise EpubError("Il file non è un EPUB valido (non è un archivio zip).")
         with zipfile.ZipFile(path) as zf:
             names = zf.namelist()
+            check_drm(zf, names)
             opf_path = cls._find_opf(zf, names)
             opf_root = _parse_xml(zf.read(opf_path))
         opf_dir = posixpath.dirname(opf_path)
@@ -220,6 +221,36 @@ class EpubBook:
                 dst.writestr(new_info, data, compress_type=compress)
         tmp.replace(destination)
         log.info("EPUB salvato: %s", destination)
+
+
+# Offuscamento dei font previsto dallo standard EPUB (non è DRM: il testo resta leggibile).
+FONT_OBFUSCATION = {"http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"}
+# File presenti solo nei libri con DRM (Adobe ADEPT, Apple FairPlay, Barnes & Noble, Readium LCP).
+DRM_MARKERS = ("META-INF/rights.xml", "META-INF/sinf.xml", "META-INF/license.lcpl")
+
+
+class DrmProtectedError(EpubError):
+    """EPUB protetto da DRM: ShioriShift non lo apre e non aggira la protezione."""
+
+
+def check_drm(zf: zipfile.ZipFile, names: list[str]) -> None:
+    """Rifiuta gli EPUB con DRM. ShioriShift non rimuove né aggira alcuna protezione."""
+    from app.i18n import t
+
+    message = t("Questo EPUB è protetto da DRM. ShioriShift non rimuove né aggira le protezioni dei libri: "
+                "può tradurre solo EPUB senza DRM.")
+    lower = {n.lower() for n in names}
+    if any(marker.lower() in lower for marker in DRM_MARKERS):
+        raise DrmProtectedError(message)
+    if "META-INF/encryption.xml" not in names:
+        return
+    try:
+        root = _parse_xml(zf.read("META-INF/encryption.xml"))
+    except EpubError:
+        return
+    for method in root.iter("{http://www.w3.org/2001/04/xmlenc#}EncryptionMethod"):
+        if (method.get("Algorithm") or "").strip() not in FONT_OBFUSCATION:
+            raise DrmProtectedError(message)
 
 
 def _parse_xml(data: bytes) -> etree._Element:

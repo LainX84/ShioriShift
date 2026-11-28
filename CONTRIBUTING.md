@@ -27,6 +27,8 @@ python "ShioriShift.pyw"
 - Add or update tests in `app/tests/` for every change to `epub/`, `engine/`, `llm/` or `models/`;
   tests must not need a real model or network access.
 - Do not commit models, `config/`, `cache/`, `logs/` or copyrighted EPUBs (see `.gitignore`).
+- **No DRM.** Contributions that remove, bypass or help to bypass DRM or other protection measures will not be
+  accepted, and the topic is not open for discussion. Test files must be public-domain or self-made EPUBs.
 
 ### Documentation
 When behaviour changes, update both the English and Italian sections of
@@ -69,6 +71,9 @@ python "ShioriShift.pyw"
 - Aggiungi o aggiorna i test in `app/tests/` per ogni modifica a `epub/`, `engine/`, `llm/` o `models/`;
   i test non devono richiedere un modello reale né la rete.
 - Non caricare modelli, `config/`, `cache/`, `logs/` o EPUB protetti da copyright (vedi `.gitignore`).
+- **Niente DRM.** Non verranno accettati contributi che rimuovono, aggirano o aiutano ad aggirare DRM o altre misure
+  di protezione, e l'argomento non è aperto alla discussione. I file di prova devono essere EPUB di pubblico dominio
+  o creati da te.
 
 ### Documentazione
 Quando cambia il comportamento, aggiorna sia la sezione inglese sia quella italiana di

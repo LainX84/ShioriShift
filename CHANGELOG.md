@@ -43,6 +43,8 @@ First public release, rewritten from scratch by **LainX84** starting from an ear
 - Ready-made executables for Windows, Linux, macOS Intel and macOS Apple Silicon, built by GitHub Actions for every
   release; automated tests on all three systems.
 - Released under the GNU General Public License v3.0.
+- DRM-protected EPUBs (Adobe ADEPT, Apple FairPlay, Readium LCP, …) are recognised and refused: ShioriShift does
+  not remove or bypass DRM. Standard font obfuscation is still supported. Disclaimer added to README.
 
 **Fixed compared to the prototype**
 - `[[EM_START]]`-style placeholders lost by models → short `<t1>` tags + tolerant rebuild.
@@ -98,6 +100,8 @@ Prima versione pubblica, riscritta da zero da **LainX84** partendo da un prototi
 - Eseguibili pronti per Windows, Linux, macOS Intel e macOS Apple Silicon, creati da GitHub Actions a ogni release;
   test automatici sui tre sistemi.
 - Distribuito con la GNU General Public License v3.0.
+- Gli EPUB protetti da DRM (Adobe ADEPT, Apple FairPlay, Readium LCP, …) vengono riconosciuti e rifiutati: ShioriShift
+  non rimuove né aggira i DRM. L'offuscamento standard dei font resta supportato. Avvertenze legali aggiunte al README.
 
 **Corretto rispetto al prototipo**
 - Segnaposto tipo `[[EM_START]]` persi dai modelli → tag brevi `<t1>` + ricostruzione tollerante.

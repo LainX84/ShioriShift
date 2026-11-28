@@ -140,6 +140,9 @@ class SettingsPage(Page):
         link.setOpenExternalLinks(True)
         about.add(link)
         about.add(label(t("Motore di inferenza: llama.cpp (MIT) · Interfaccia: Qt / PySide6 (LGPL) · Modelli da Hugging Face, ognuno con la propria licenza."), "faint", wrap=True))
+        about.add(label(t("Software libero con licenza GNU GPL v3.0. Usalo solo con libri che possiedi legalmente e senza DRM: "
+                          "ShioriShift non rimuove né aggira alcuna protezione. Le traduzioni sono per uso personale; "
+                          "i diritti sulle opere restano ai rispettivi autori, editori e titolari."), "faint", wrap=True))
         self.add(about)
         self.banner = Banner()
         self.add(self.banner)

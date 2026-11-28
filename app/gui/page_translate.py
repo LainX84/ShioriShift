@@ -304,8 +304,12 @@ class TranslatePage(Page):
     def load_book(self, path: Path) -> None:
         if self.job:
             return
+        from app.epub.book import DrmProtectedError
+
         try:
             self.state.open_book(path)
+        except DrmProtectedError as exc:
+            QMessageBox.warning(self, t("EPUB protetto da DRM"), str(exc))
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, t("EPUB non valido"), t("Impossibile aprire il file:") + f"\n{exc}")
 

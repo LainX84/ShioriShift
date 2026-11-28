@@ -147,3 +147,30 @@ def test_translate_title_in_metadata(tmp_path: Path):
         assert "<dc:title>it_Test it_Book</dc:title>" in z.read("OEBPS/content.opf").decode()
         assert "<text>it_Test it_Book</text>" in z.read("OEBPS/toc.ncx").decode()
     assert not on.issues
+
+
+def _with_files(src: Path, dest: Path, extra: dict[str, str]) -> Path:
+    with zipfile.ZipFile(src) as a, zipfile.ZipFile(dest, "w") as b:
+        for info in a.infolist():
+            b.writestr(info, a.read(info.filename))
+        for name, data in extra.items():
+            b.writestr(name, data)
+    return dest
+
+
+ENC = ('<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#">'
+       '<enc:EncryptedData><enc:EncryptionMethod Algorithm="{}"/></enc:EncryptedData></encryption>')
+
+
+def test_drm_protected_epub_is_refused(tmp_path: Path):
+    from app.epub.book import DrmProtectedError
+
+    src = make_epub(tmp_path / "book.epub", 2)
+    fonts = _with_files(src, tmp_path / "fonts.epub", {"META-INF/encryption.xml": ENC.format("http://www.idpf.org/2008/embedding")})
+    assert EpubBook.open(fonts).spine  # offuscamento dei font: non è DRM
+    adept = _with_files(src, tmp_path / "adept.epub", {"META-INF/encryption.xml": ENC.format("http://www.w3.org/2001/04/xmlenc#aes128-cbc"),
+                                                       "META-INF/rights.xml": "<rights/>"})
+    lcp = _with_files(src, tmp_path / "lcp.epub", {"META-INF/license.lcpl": "{}"})
+    for book in (adept, lcp):
+        with pytest.raises(DrmProtectedError):
+            EpubBook.open(book)

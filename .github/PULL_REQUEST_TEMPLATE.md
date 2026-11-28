@@ -13,3 +13,4 @@
 - [ ] README, ARCHITECTURE, CHANGELOG updated in both languages, if needed / Documentazione aggiornata in entrambe le lingue, se serve
 - [ ] Screenshots refreshed with `python tools/screenshots.py`, if the UI changed visibly / Screenshot rigenerati, se l'interfaccia è cambiata
 - [ ] No models, `config/`, copyrighted EPUBs or API keys included / Nessun modello, `config/`, EPUB protetti o chiavi API inclusi
+- [ ] Nothing that removes or bypasses DRM / Niente che rimuova o aggiri i DRM
