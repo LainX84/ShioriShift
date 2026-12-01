@@ -54,6 +54,9 @@ models you can actually run at home, including **MoE models** that fit in an 8 G
   stops the book. Interrupted jobs resume instantly thanks to the translation memory.
 - **Story context & glossary** – narrator, character genders and terminology are fed to the model only when they
   appear in the passage, for correct grammatical agreement and consistent names.
+- **Online series lookup (optional)** – the context analysis can also look the series up on AniList, Wikipedia and
+  its Fandom wiki: character genders and aliases, official names and world-specific terms, kept only when they
+  actually appear in the book.
 - **Fix what the report lists** – a side-by-side editor shows original and translation of every flagged segment;
   corrections go straight into the EPUB and are remembered for future translations.
 - **Book queue** – add several volumes and let them translate one after another.
@@ -107,7 +110,9 @@ like Japanese writing and the right page has horizontal lines like Western text.
 The same two last steps apply to the executable.
    The result is saved next to the original as `Title [IT].epub` (plus a `_report.txt` if some segments need a look).
 
-Optional but recommended: **Story context → Analyze the book** before translating.
+Optional but recommended: **Story context → Analyze the book** before translating. Tick *Also look up the series
+online* to let AniList, Wikipedia and the series' Fandom wiki fill in genders and names the first chapters leave
+unclear (you can also type the search title or the wiki address yourself).
 Try it right away with `example/Alice in Wonderland (demo).epub`.
 
 ### Which model?
@@ -142,6 +147,8 @@ ShioriShift/
 With the built-in engine, Ollama or LM Studio nothing leaves your computer. With a cloud API the book text is sent
 to the provider you choose. API keys are stored locally in `config/secrets.json` (excluded from git) or can be passed
 via environment variables `SHIORISHIFT_<SERVICE>_API_KEY`.
+The optional online series lookup (off by default) sends only the series title and wiki page names to AniList,
+Wikipedia and Fandom, never the text of the book; answers are cached in `cache/web/`.
 
 ### Development
 
@@ -222,6 +229,9 @@ degli esperti.
   sbagliata non ferma mai il libro. I lavori interrotti riprendono all'istante grazie alla memoria di traduzione.
 - **Contesto della storia e glossario** – narratore, genere dei personaggi e terminologia vengono passati al modello
   solo quando compaiono nel passaggio, per concordanze corrette e nomi coerenti.
+- **Ricerca online della serie (facoltativa)** – l'analisi del contesto può cercare la serie anche su AniList,
+  Wikipedia e la sua wiki Fandom: genere e alias dei personaggi, nomi ufficiali e termini del mondo narrativo,
+  tenuti solo se compaiono davvero nel libro.
 - **Correggi ciò che il report segnala** – un editor affiancato mostra originale e traduzione di ogni segmento
   segnalato; le correzioni finiscono direttamente nell'EPUB e vengono ricordate per le traduzioni future.
 - **Coda di libri** – aggiungi più volumi e lasciali tradurre uno dopo l'altro.
@@ -277,7 +287,9 @@ Gli ultimi due passi valgono anche per l'eseguibile.
    Il risultato viene salvato accanto all'originale come `Titolo [IT].epub` (più un `_report.txt` se qualche
    segmento va controllato).
 
-Facoltativo ma consigliato: **Contesto storia → Analizza il libro** prima di tradurre.
+Facoltativo ma consigliato: **Contesto storia → Analizza il libro** prima di tradurre. Spunta *Cerca anche
+informazioni online sulla serie* per far completare ad AniList, Wikipedia e alla wiki Fandom della serie i generi e i
+nomi che i primi capitoli lasciano in dubbio (puoi anche scrivere tu il titolo da cercare o l'indirizzo della wiki).
 Puoi provare subito con `example/Alice in Wonderland (demo).epub`.
 
 ### Quale modello scegliere
@@ -312,6 +324,8 @@ ShioriShift/
 Con il motore integrato, Ollama o LM Studio niente esce dal tuo computer. Con un'API cloud il testo del libro viene
 inviato al fornitore scelto. Le chiavi API restano in `config/secrets.json` (escluso da git) oppure nelle variabili
 d'ambiente `SHIORISHIFT_<SERVIZIO>_API_KEY`.
+La ricerca online della serie (facoltativa, disattivata di serie) invia ad AniList, Wikipedia e Fandom solo il titolo
+della serie e i nomi delle pagine della wiki, mai il testo del libro; le risposte restano in cache in `cache/web/`.
 
 ### Sviluppo
 

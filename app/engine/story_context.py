@@ -24,6 +24,7 @@ class Character:
     gender: str = "unknown"  # male | female | unknown
     aliases: list[str] = field(default_factory=list)
     note: str = ""
+    source: str = ""  # vuoto = libro/utente; altrimenti fonte online (AniList, Fandom)
 
 
 @dataclass(slots=True)
@@ -36,6 +37,10 @@ class StoryContext:
     terms: dict[str, str] = field(default_factory=dict)  # termini suggeriti (sorgente -> traduzione)
     style_notes: str = ""
     summary: str = ""
+    # ricerca online (condivisa tra i volumi della serie)
+    search_title: str = ""  # titolo da cercare se diverso da quello del libro
+    wiki_url: str = ""  # wiki Fandom della serie (facoltativa: altrimenti viene cercata)
+    web_sources: list[str] = field(default_factory=list)
 
     # -------------------------------------------------------------- serialize
     def to_dict(self) -> dict[str, Any]:
@@ -57,6 +62,7 @@ class StoryContext:
                     gender=gender if gender in ("male", "female") else "unknown",
                     aliases=[str(a).strip() for a in raw.get("aliases", []) or [] if str(a).strip()],
                     note=str(raw.get("note", "")),
+                    source=str(raw.get("source", "")),
                 )
             )
         # de-duplicazione (il vecchio formato ripeteva più volte gli stessi dati)
@@ -78,6 +84,9 @@ class StoryContext:
             terms=terms,
             style_notes=str(data.get("style_notes", "")),
             summary=str(data.get("summary", "")),
+            search_title=str(data.get("search_title", "")),
+            wiki_url=str(data.get("wiki_url", "")),
+            web_sources=[str(u) for u in data.get("web_sources", []) or [] if str(u).strip()],
         )
 
     @classmethod
@@ -187,11 +196,26 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     return None
 
 
-def analyze_story(client: LLMClient, title: str, sample_text: str, target_language: str) -> StoryContext:
+REFERENCE_RULES = """
+You also receive REFERENCE information gathered online (fan wikis, anime/manga databases). Use it to:
+- spell character names and aliases exactly as the reference does and to fill in genders the excerpt leaves unclear;
+- reuse the official TARGET_LANGUAGE names/titles when the reference gives them;
+- suggest translations for the world-specific terms listed there that also appear in the excerpt.
+The reference may cover later volumes: never list characters or terms that do not appear in the excerpt,
+and when the excerpt clearly contradicts the reference, trust the excerpt."""
+
+
+def analyze_story(client: LLMClient, title: str, sample_text: str, target_language: str,
+                  reference: str = "") -> StoryContext:
     prompt = ANALYSIS_PROMPT.replace("TARGET_LANGUAGE", target_language)
+    user = f"Title: {title}\n\n"
+    if reference.strip():
+        prompt += REFERENCE_RULES.replace("TARGET_LANGUAGE", target_language)
+        user += f"REFERENCE (online, may contain later-volume information):\n{reference.strip()}\n\n"
+    user += f"Excerpt:\n{sample_text}"
     messages = [
         {"role": "system", "content": prompt},
-        {"role": "user", "content": f"Title: {title}\n\nExcerpt:\n{sample_text}"},
+        {"role": "user", "content": user},
     ]
     raw = client.chat(messages, GenParams(temperature=0.1, max_tokens=2500))
     data = _extract_json(raw)

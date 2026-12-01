@@ -21,7 +21,14 @@ from app.paths import cache_dir, config_dir, context_dir, default_models_dir
 from app.settings import AppSettings, SecretStore, SettingsManager
 
 log = logging.getLogger(__name__)
-_VOL_RE = re.compile(r"[\s_\-.,]*\b(?:vol(?:ume)?\.?|v|tomo|book|libro)\s*\d+\b.*$", re.IGNORECASE)
+# Numero del volume nel nome del file. Niente \b: «Magirevo_v01_Eng» ha "_" prima della "v" (carattere di parola).
+_VOL_RE = re.compile(r"[\s_\-.,]*(?<![^\W_])(?:vol(?:ume)?\.?|v|tomo|book|libro)[\s_]*\d+(?![^\W_]).*$", re.IGNORECASE)
+_TITLE_VOL_RE = re.compile(r"(?<![^\W_])(?:vol(?:ume)?\.?|v|tomo|book|libro)[\s_]*(\d+)(?![^\W_])", re.IGNORECASE)
+
+
+def volume_number(text: str) -> int | None:
+    m = _TITLE_VOL_RE.search(text or "")
+    return int(m.group(1)) if m else None
 
 
 def slug(text: str) -> str:
@@ -52,6 +59,7 @@ class AppState(QObject):
         self.global_glossary = Glossary.load(self.global_glossary_path)
         self.book: EpubBook | None = None
         self.book_glossary = Glossary()
+        self.series_glossary = Glossary()
         self.story: StoryContext | None = None
         self.translating = False
         self._client: LLMClient | None = None
@@ -94,6 +102,9 @@ class AppState(QObject):
     def book_glossary_path(self) -> Path:
         return context_dir() / f"{self.book_key}_glossary.json"
 
+    def series_glossary_path(self) -> Path:
+        return context_dir() / "series" / f"{self.series_key}_glossary.json"
+
     def story_path(self) -> Path:
         return context_dir() / f"{self.book_key}_story_context.json"
 
@@ -104,17 +115,36 @@ class AppState(QObject):
         book = EpubBook.open(path)
         self.book = book
         self.book_glossary = Glossary.load(self.book_glossary_path())
-        self.story = (
-            StoryContext.load(self.story_path())
-            or StoryContext.load(path.with_name(f"{path.stem}_story_context.json"))  # file accanto all'EPUB
-            or StoryContext.load(self.series_story_path())
-        )
+        self.series_glossary = Glossary.load(self.series_glossary_path())
+        self.story = self._load_story(book)
         self.settings.last_folder = str(path.parent)
         self.save_settings()
         self.book_changed.emit()
         self.context_changed.emit()
         self.glossary_changed.emit()
         return book
+
+    def _load_story(self, book: EpubBook) -> StoryContext | None:
+        """Contesto del libro, accanto all'EPUB o della serie.
+
+        Volumi diversi con lo stesso nome di file (es. «Titolo - Autore.epub» in cartelle diverse)
+        condividono il file del contesto: se questo appartiene a un altro volume (narratore, punto di
+        vista e riassunto possono essere sbagliati) si passa al successivo."""
+        title = book.metadata.title or book.path.stem
+        vol = volume_number(title)
+        series = StoryContext.load(self.series_story_path())
+        for ctx in (StoryContext.load(self.story_path()),
+                    StoryContext.load(book.path.with_name(f"{book.path.stem}_story_context.json"))):
+            if ctx is None:
+                continue
+            other = volume_number(ctx.title)
+            if vol is not None and other is not None and other != vol:
+                log.info("Contesto di un altro volume (%s) ignorato per «%s»", ctx.title, title)
+                continue
+            return ctx
+        if series is not None and volume_number(series.title) not in (None, vol):
+            series.title = title  # personaggi e termini valgono per la serie, il titolo no
+        return series
 
     def save_story(self, ctx: StoryContext) -> None:
         self.story = ctx
@@ -129,6 +159,12 @@ class AppState(QObject):
             self.book_glossary.save(self.book_glossary_path())
         self.glossary_changed.emit()
 
+    def save_series_glossary(self, terms: list[GlossaryTerm]) -> None:
+        self.series_glossary.set_terms(terms)
+        if self.book:
+            self.series_glossary.save(self.series_glossary_path())
+        self.glossary_changed.emit()
+
     def save_global_glossary(self, terms: list[GlossaryTerm]) -> None:
         self.global_glossary.set_terms(terms)
         self.global_glossary.save(self.global_glossary_path)
@@ -136,7 +172,8 @@ class AppState(QObject):
 
     def effective_glossary(self) -> Glossary:
         story_terms = Glossary([GlossaryTerm(k, v, locked=False) for k, v in (self.story.terms if self.story else {}).items()])
-        return story_terms.merged(self.global_glossary).merged(self.book_glossary)
+        # priorità crescente: termini della storia < globale < serie < libro
+        return story_terms.merged(self.global_glossary).merged(self.series_glossary).merged(self.book_glossary)
 
     # ---------------------------------------------------------------- engine
     def model_id(self) -> str:

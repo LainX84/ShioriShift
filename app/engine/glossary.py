@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -37,7 +38,8 @@ class Glossary:
         self.terms = sorted(unique.values(), key=lambda t: t.source.casefold())
         self._patterns = []
         for t in sorted(self.terms, key=lambda t: len(t.source), reverse=True):
-            words = r"\s+".join(re.escape(w) for w in t.source.split())
+            # apostrofo dritto o curvo indifferente: "Witch's Broom" = "Witch’s Broom"
+            words = r"\s+".join(re.sub(r"['’]", "['’]", re.escape(w)) for w in t.source.split())
             # parola intera, con eventuale plurale/genitivo inglese (mana != manage)
             pattern = re.compile(rf"(?<![\w-]){words}(?:s|es|'s|’s)?(?![\w-])", re.IGNORECASE)
             self._patterns.append((pattern, t))
@@ -59,6 +61,29 @@ class Glossary:
                     found.append(term)
                 break
         return found
+
+    def signature(self, text: str) -> str:
+        """Impronta dei termini bloccati presenti nel testo (vuota se nessuno).
+
+        Entra nella chiave della memoria di traduzione: se un termine cambia, vengono ritradotti
+        solo i segmenti che lo contengono, gli altri restano in memoria."""
+        terms = sorted(f"{g.source.casefold()}={g.target}" for g in self.find_in(text) if g.locked)
+        if not terms:
+            return ""
+        return hashlib.sha1("\n".join(terms).encode("utf-8")).hexdigest()[:10]
+
+    def missing_in(self, source: str, translation: str) -> list[GlossaryTerm]:
+        """Termini bloccati presenti nell'originale ma non resi come da glossario nella traduzione.
+
+        Controllo tollerante: per le traduzioni basta la radice di ogni parola significativa
+        (ammette genere e plurale: «Lama di Mana» → «Lame di Mana»); i termini da lasciare
+        invariati devono comparire così come sono."""
+        out = _norm(translation)
+        missing: list[GlossaryTerm] = []
+        for g in self.find_in(source):
+            if g.locked and not _target_present(g, out):
+                missing.append(g)
+        return missing
 
     # ---------------------------------------------------------------- storage
     @classmethod
@@ -103,3 +128,21 @@ class Glossary:
                     added.append(GlossaryTerm(row[0], row[1], note=row[2] if len(row) > 2 else ""))
         self.set_terms([*self.terms, *added])
         return len(added)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("’", "'").casefold())
+
+
+def _target_present(term: GlossaryTerm, text: str) -> bool:
+    target = _norm(term.target)
+    if term.keep_unchanged:
+        words = r"\s+".join(re.escape(w) for w in target.split())
+        return re.search(rf"(?<![\w-]){words}(?![\w-])", text) is not None
+    words = re.findall(r"[^\W\d_]+", target)
+    significant = [w for w in words if len(w) >= 4] or words
+    for w in significant:
+        stem = w if len(w) <= 3 else (w[:-1] if len(w) <= 5 else w[:-2])
+        if not re.search(rf"(?<!\w){re.escape(stem)}", text):
+            return False
+    return True

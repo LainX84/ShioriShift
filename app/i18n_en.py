@@ -333,7 +333,8 @@ EN: dict[str, str] = {
     "Termini da tradurre sempre allo stesso modo. Per lasciare un nome invariato scrivi la stessa parola in entrambe le colonne.":
         "Terms that must always be translated the same way. To keep a name unchanged, write the same word in both columns.",
     "Globale (tutti i libri)": "Global (all books)",
-    "Solo questo libro / serie": "This book / series only",
+    "Solo questo libro": "This book only",
+    "Serie (tutti i volumi)": "Series (all volumes)",
     "Filtra…": "Filter…",
     "Nota": "Note",
     "+ Aggiungi termine": "+ Add term",
@@ -342,7 +343,8 @@ EN: dict[str, str] = {
     "Esporta…": "Export…",
     "Apri prima un libro nella sezione «Traduci».": "Open a book in the “Translate” section first.",
     "Valido per ogni traduzione.": "Applies to every translation.",
-    "Valido solo per «{title}». Ha la precedenza sul glossario globale.": "Applies only to “{title}”. Takes precedence over the global glossary.",
+    "Valido solo per «{title}». Ha la precedenza sui glossari della serie e globale.": "Applies only to “{title}”. Takes precedence over the series and global glossaries.",
+    "Valido per tutti i volumi della serie «{series}». Ha la precedenza sul glossario globale.": "Applies to every volume of the series “{series}”. Takes precedence over the global glossary.",
     "Importa glossario": "Import glossary",
     "Glossario (*.json *.csv *.tsv *.txt)": "Glossary (*.json *.csv *.tsv *.txt)",
     "Importazione non riuscita: {exc}": "Import failed: {exc}",
@@ -385,6 +387,30 @@ EN: dict[str, str] = {
     "Avvio del motore e lettura dei primi capitoli…": "Starting the engine and reading the first chapters…",
     "Analisi completata: controlla i dati e premi «Salva contesto».": "Analysis completed: check the data and press “Save context”.",
     "Analisi non riuscita: {msg}": "Analysis failed: {msg}",
+    "Fonte": "Source",
+    "libro": "book",
+    "Cerca anche informazioni online sulla serie (AniList, Wikipedia, wiki Fandom)":
+        "Also look up the series online (AniList, Wikipedia, Fandom wiki)",
+    "Titolo da cercare": "Search title",
+    "Titolo della serie": "Series title",
+    "Wiki Fandom": "Fandom wiki",
+    "es. https://nome-serie.fandom.com (vuoto = ricerca automatica)": "e.g. https://series-name.fandom.com (empty = automatic search)",
+    "Viene inviato solo il titolo della serie, mai il testo del libro. I dati trovati sono suggerimenti: personaggi e termini che non compaiono nel libro vengono scartati, i dati inseriti a mano hanno la precedenza.":
+        "Only the series title is sent, never the text of the book. What is found is a suggestion: characters and terms that do not appear in the book are discarded, and data entered by hand always wins.",
+    "🌐 Completa solo dai dati online": "🌐 Fill in from online data only",
+    "Aggiunge personaggi, generi e alias trovati online senza usare il modello.":
+        "Adds characters, genders and aliases found online without using the model.",
+    "Lettura del libro…": "Reading the book…",
+    "Ricerca online di «{title}»…": "Searching online for “{title}”…",
+    "Ricerca online: {source}": "Online search: {source}",
+    "Ricerca online non riuscita: {msg}": "Online search failed: {msg}",
+    "Nessuna informazione trovata online: prova a correggere il titolo da cercare o a indicare la wiki.":
+        "Nothing found online: try correcting the search title or entering the wiki address.",
+    "Trovati online: {chars} personaggi e {terms} termini presenti nel libro.":
+        "Found online: {chars} characters and {terms} terms that appear in the book.",
+    "{added} personaggi aggiunti, {completed} completati. Controlla e premi «Salva contesto».":
+        "{added} characters added, {completed} completed. Check them and press “Save context”.",
+    "Analisi del libro con il modello…": "Analyzing the book with the model…",
     "Femminile": "Female",
     "Maschile": "Male",
     "Non specificato": "Not specified",
@@ -562,4 +588,8 @@ EN: dict[str, str] = {
     "Questo EPUB è protetto da DRM. ShioriShift non rimuove né aggira le protezioni dei libri: può tradurre solo EPUB senza DRM.": "This EPUB is DRM-protected. ShioriShift does not remove or bypass book protections: it can only translate DRM-free EPUBs.",
     "EPUB protetto da DRM": "DRM-protected EPUB",
     "Software libero con licenza GNU GPL v3.0. Usalo solo con libri che possiedi legalmente e senza DRM: ShioriShift non rimuove né aggira alcuna protezione. Le traduzioni sono per uso personale; i diritti sulle opere restano ai rispettivi autori, editori e titolari.": "Free software under the GNU GPL v3.0. Use it only with books you legally own and that are DRM-free: ShioriShift does not remove or bypass any protection. Translations are for personal use; all rights to the works remain with their respective authors, publishers and rights holders.",
+    "glossario non rispettato: {terms}": "glossary not followed: {terms}",
+    "Aggiungi il credito della traduzione (ShioriShift by LainX84) nella pagina del copyright": "Add the translation credit (ShioriShift by LainX84) to the copyright page",
+    "Aggiunge una riga dopo quella del traduttore originale e il traduttore nei metadati. Il credito originale resta invariato.": "Adds a line after the original translator's credit and the translator in the metadata. The original credit is left unchanged.",
+    "Uniforma virgolette, puntini di sospensione, apostrofi e trattini allo stile dell'originale": "Make quotation marks, ellipses, apostrophes and dashes consistent with the original's style",
 }

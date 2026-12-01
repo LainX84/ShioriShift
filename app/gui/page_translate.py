@@ -125,13 +125,19 @@ class TranslatePage(Page):
         self.translate_title.setToolTip(t("Il titolo mostrato dalle app di lettura (dc:title) e quello dell'indice. "
                                          "Lascialo disattivato per conservare il titolo originale."))
         grid.addWidget(self.translate_title, 4, 1, 1, 4)
-        grid.addWidget(label(t("Salva come"), "muted"), 5, 0)
+        self.credit = QCheckBox(t("Aggiungi il credito della traduzione (ShioriShift by LainX84) nella pagina del copyright"))
+        self.credit.setToolTip(t("Aggiunge una riga dopo quella del traduttore originale e il traduttore nei metadati. "
+                                 "Il credito originale resta invariato."))
+        grid.addWidget(self.credit, 5, 1, 1, 4)
+        self.typography = QCheckBox(t("Uniforma virgolette, puntini di sospensione, apostrofi e trattini allo stile dell'originale"))
+        grid.addWidget(self.typography, 6, 1, 1, 4)
+        grid.addWidget(label(t("Salva come"), "muted"), 7, 0)
         out_row = QHBoxLayout()
         self.output = QLineEdit()
         self.output.setPlaceholderText(t("Percorso del file tradotto"))
         out_row.addWidget(self.output, 1)
         out_row.addWidget(button(t("Sfoglia…"), None, self.choose_output))
-        grid.addLayout(out_row, 5, 1, 1, 4)
+        grid.addLayout(out_row, 7, 1, 1, 4)
         opts.add_layout(grid)
 
         engine_row = QHBoxLayout()
@@ -222,6 +228,8 @@ class TranslatePage(Page):
         self.review.toggled.connect(self._save_options)
         self.use_context.toggled.connect(self._save_options)
         self.translate_title.toggled.connect(self._save_options)
+        self.credit.toggled.connect(self._save_options)
+        self.typography.toggled.connect(self._save_options)
         self.src.currentIndexChanged.connect(self._save_options)
         self.tgt.currentIndexChanged.connect(self._on_target_changed)
         state.book_changed.connect(self.refresh_book)
@@ -263,6 +271,10 @@ class TranslatePage(Page):
         self.translate_title.blockSignals(True)
         self.translate_title.setChecked(ts.translate_title)
         self.translate_title.blockSignals(False)
+        for box, value in ((self.credit, ts.translator_credit), (self.typography, ts.normalize_typography)):
+            box.blockSignals(True)
+            box.setChecked(value)
+            box.blockSignals(False)
         self.refresh_engine()
 
     def _save_options(self, *_: object) -> None:
@@ -273,6 +285,8 @@ class TranslatePage(Page):
         ts.review_pass = self.review.isChecked()
         ts.use_story_context = self.use_context.isChecked()
         ts.translate_title = self.translate_title.isChecked()
+        ts.translator_credit = self.credit.isChecked()
+        ts.normalize_typography = self.typography.isChecked()
         self.state.settings_manager.save(self.state.settings)
         self._update_memory_stat()
 
@@ -380,7 +394,8 @@ class TranslatePage(Page):
         self.start_btn.setEnabled(not running)
         self.pause_btn.setEnabled(running)
         self.stop_btn.setEnabled(running)
-        for w in (self.src, self.tgt, self.quality, self.review, self.use_context, self.translate_title, self.output):
+        for w in (self.src, self.tgt, self.quality, self.review, self.use_context, self.translate_title, self.credit,
+                  self.typography, self.output):
             w.setEnabled(not running)
         self.state.translating = running
 

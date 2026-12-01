@@ -27,7 +27,8 @@ class GlossaryPage(Page):
 
         card = Card()
         top = QHBoxLayout()
-        self.scope_ctl = SegmentedControl({"global": t("Globale (tutti i libri)"), "book": t("Solo questo libro / serie")})
+        self.scope_ctl = SegmentedControl({"global": t("Globale (tutti i libri)"), "series": t("Serie (tutti i volumi)"),
+                                           "book": t("Solo questo libro")})
         self.scope_ctl.set_value("global")
         self.scope_ctl.changed.connect(self._scope_changed)
         top.addWidget(self.scope_ctl)
@@ -67,10 +68,20 @@ class GlossaryPage(Page):
         self.reload()
 
     def _current(self) -> Glossary:
+        if self.scope == "series":
+            return self.state.series_glossary
         return self.state.global_glossary if self.scope == "global" else self.state.book_glossary
 
+    def _store(self, terms: list[GlossaryTerm]) -> None:
+        if self.scope == "global":
+            self.state.save_global_glossary(terms)
+        elif self.scope == "series":
+            self.state.save_series_glossary(terms)
+        else:
+            self.state.save_book_glossary(terms)
+
     def _scope_changed(self, scope: str) -> None:
-        if scope == "book" and self.state.book is None:
+        if scope in ("book", "series") and self.state.book is None:
             self.scope_ctl.set_value("global")
             self.banner.show_message(t("Apri prima un libro nella sezione «Traduci»."), "warning")
             return
@@ -78,13 +89,18 @@ class GlossaryPage(Page):
         self.reload()
 
     def reload(self) -> None:
-        if self.scope == "book" and self.state.book is None:
+        if self.scope in ("book", "series") and self.state.book is None:
             self.scope = "global"
             self.scope_ctl.set_value("global")
-        self.scope_hint.setText(
-            t("Valido per ogni traduzione.") if self.scope == "global"
-            else t("Valido solo per «{title}». Ha la precedenza sul glossario globale.", title=self.state.book.metadata.title or self.state.book_key)  # type: ignore[union-attr]
-        )
+        if self.scope == "global":
+            hint = t("Valido per ogni traduzione.")
+        elif self.scope == "series":
+            hint = t("Valido per tutti i volumi della serie «{series}». Ha la precedenza sul glossario globale.",
+                     series=self.state.series_key)
+        else:
+            hint = t("Valido solo per «{title}». Ha la precedenza sui glossari della serie e globale.",
+                     title=self.state.book.metadata.title or self.state.book_key)  # type: ignore[union-attr]
+        self.scope_hint.setText(hint)
         self._loading = True
         terms = self._current().terms
         self.table.setRowCount(len(terms))
@@ -108,10 +124,7 @@ class GlossaryPage(Page):
         terms = self._collect()
         self.state.glossary_changed.disconnect(self.reload)
         try:
-            if self.scope == "global":
-                self.state.save_global_glossary(terms)
-            else:
-                self.state.save_book_glossary(terms)
+            self._store(terms)
         finally:
             self.state.glossary_changed.connect(self.reload)
 
@@ -151,10 +164,7 @@ class GlossaryPage(Page):
         except Exception as exc:  # noqa: BLE001
             self.banner.show_message(t("Importazione non riuscita: {exc}", exc=exc), "danger")
             return
-        if self.scope == "global":
-            self.state.save_global_glossary(g.terms)
-        else:
-            self.state.save_book_glossary(g.terms)
+        self._store(g.terms)
         self.banner.show_message(t("Importati {n} termini.", n=n), "success")
 
     def export_terms(self) -> None:

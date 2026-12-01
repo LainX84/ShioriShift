@@ -69,7 +69,10 @@ class TranslationSettings:
     translate_toc: bool = True
     custom_instructions: str = ""
     use_story_context: bool = True
+    web_lookup: bool = False  # cerca la serie online (AniList, Wikipedia, Fandom) durante l'analisi del contesto
     translate_title: bool = False  # traduce anche il titolo nei metadati (dc:title dell'OPF)
+    translator_credit: bool = True  # «Traduzione in … a cura di ShioriShift by LainX84 mediante AI» + dc:contributor
+    normalize_typography: bool = True  # virgolette, puntini, apostrofi e trattini uniformati allo stile dell'originale
     max_retries: int = 2
 
 

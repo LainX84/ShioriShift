@@ -196,6 +196,7 @@ class EpubBook:
         replacements: dict[str, bytes],
         language_code: str | None = None,
         title: str | None = None,
+        contributor: str | None = None,
     ) -> None:
         """Scrive un nuovo EPUB copiando l'originale e sostituendo i documenti indicati."""
         destination = Path(destination)
@@ -215,6 +216,8 @@ class EpubBook:
                             data = _set_opf_language(data, language_code)
                         if title:
                             data = _set_opf_title(data, title)
+                        if contributor:
+                            data = _add_opf_contributor(data, contributor)
                 new_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
                 new_info.external_attr = info.external_attr
                 compress = zipfile.ZIP_STORED if info.is_dir() else zipfile.ZIP_DEFLATED
@@ -273,6 +276,36 @@ def _set_opf_title(data: bytes, title: str) -> bytes:
         return etree.tostring(tree, xml_declaration=True, encoding="utf-8")
     except Exception as exc:  # pragma: no cover - mai bloccare il salvataggio per il titolo
         log.warning("Impossibile aggiornare il titolo nell'OPF: %s", exc)
+        return data
+
+
+def _add_opf_contributor(data: bytes, name: str, role: str = "trl") -> bytes:
+    """Aggiunge un dc:contributor (ruolo MARC «trl» = traduttore) se non c'è già."""
+    try:
+        parser = etree.XMLParser(recover=True, resolve_entities=False, remove_blank_text=False)
+        tree = etree.fromstring(data, parser).getroottree()
+        root = tree.getroot()
+        metadata = root.find(f"{{{NS_OPF}}}metadata")
+        if metadata is None:
+            metadata = root.find("metadata")
+        if metadata is None:
+            return data
+        if any((el.text or "").strip() == name for el in metadata.iter(f"{{{NS_DC}}}contributor")):
+            return data
+        el = etree.SubElement(metadata, f"{{{NS_DC}}}contributor")
+        el.text = name
+        el.tail = "\n"
+        if (root.get("version") or "").startswith("3"):
+            el.set("id", "shiorishift-trl")
+            meta = etree.SubElement(metadata, f"{{{NS_OPF}}}meta", refines="#shiorishift-trl", property="role",
+                                    scheme="marc:relators")
+            meta.text = role
+            meta.tail = "\n"
+        else:
+            el.set(f"{{{NS_OPF}}}role", role)
+        return etree.tostring(tree, xml_declaration=True, encoding="utf-8")
+    except Exception as exc:  # pragma: no cover - mai bloccare il salvataggio per il credito
+        log.warning("Impossibile aggiungere il traduttore nell'OPF: %s", exc)
         return data
 
 

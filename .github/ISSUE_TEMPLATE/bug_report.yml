@@ -33,7 +33,7 @@ body:
     attributes:
       label: ShioriShift version / Versione
       description: Shown under the name in the sidebar. / È scritta sotto il nome nella barra laterale.
-      placeholder: "1.0.0"
+      placeholder: "1.0.1"
     validations:
       required: true
 

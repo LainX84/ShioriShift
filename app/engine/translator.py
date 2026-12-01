@@ -22,7 +22,8 @@ import time
 
 from lxml import etree
 
-from app.engine.glossary import Glossary
+from app.engine.credits import COPYRIGHT_DOC, CREDIT_ANCHOR, OPF_CONTRIBUTOR, credit_text
+from app.engine.glossary import Glossary, GlossaryTerm
 from app.engine.languages import find_language
 from app.engine.memory import TranslationMemory
 from app.engine.prompts import (
@@ -35,8 +36,9 @@ from app.engine.prompts import (
 )
 from app.engine.story_context import StoryContext
 from app.engine.translation_models import translategemma_prompt
+from app.engine.typography import TypographyStyle, detect_style, normalize
 from app.epub.book import EpubBook
-from app.epub.segmenter import NcxDocument, Segment, XhtmlDocument, check_tags, strip_tags
+from app.epub.segmenter import NcxDocument, Segment, XhtmlDocument, check_tags, localname, strip_tags
 from app.llm.base import GenParams, LLMCancelled, LLMClient, LLMConnectionError, LLMContextError, LLMError
 from app.i18n import t
 from app.settings import TranslationSettings
@@ -147,6 +149,8 @@ class TranslationJob:
         self._doc_index = 0
         self._current_doc = ""
         self._previous: list[str] = []
+        self._sig_cache: dict[str, str] = {}
+        self.typography: TypographyStyle | None = None
 
     # ------------------------------------------------------------ preparing
     def prepare(self) -> int:
@@ -169,6 +173,9 @@ class TranslationJob:
                 except Exception as exc:
                     self.issues.append(Issue(ncx.href, "", t("indice NCX non leggibile ({exc})", exc=exc)))
         self._total = sum(len(d.document.segments) for d in self.docs)
+        if self.settings.normalize_typography:
+            # stile tipografico dominante dell'originale (virgolette, puntini, apostrofi, trattini)
+            self.typography = detect_style(s.source for d in self.docs if not d.is_ncx for s in d.document.segments)
         return self._total
 
     @property
@@ -198,6 +205,9 @@ class TranslationJob:
                     doc.document.set_language(self.tgt.code)
                 elif title and isinstance(doc.document, NcxDocument):
                     doc.document.set_doc_title(title)
+            if self.settings.translator_credit:
+                self._add_credit()
+            for doc in self.docs:
                 replacements[doc.href] = doc.document.serialize()
         except LLMCancelled:
             completed = False
@@ -207,10 +217,42 @@ class TranslationJob:
             return JobResult(None, False, self.issues, self._total, self._cached, elapsed)
 
         self._emit(t("Scrittura EPUB…"))
-        self.book.save(output_path, replacements, language_code=self.tgt.code, title=title)
+        contributor = OPF_CONTRIBUTOR if self.settings.translator_credit else None
+        self.book.save(output_path, replacements, language_code=self.tgt.code, title=title, contributor=contributor)
         self._write_report(output_path)
         tps = self._gen_tokens / self._gen_seconds if self._gen_tokens >= 300 and self._gen_seconds > 0 else 0.0
         return JobResult(output_path, True, self.issues, self._total, self._cached, elapsed, tps, self._gen_tokens)
+
+    def _add_credit(self) -> bool:
+        """Aggiunge «Traduzione in … a cura di ShioriShift by LainX84 mediante AI» nella pagina del copyright.
+
+        La riga va subito dopo quella del traduttore originale (che resta: è il traduttore
+        dell'edizione di partenza); se non c'è, in fondo alla pagina del copyright."""
+        text = credit_text(self.tgt)
+        pages = [d for d in self.docs if not d.is_ncx]
+        for d in pages:
+            if any(text in (s.element.text or "") for s in d.document.segments if s.mode == "inner"):
+                return True  # già presente (libro già passato da ShioriShift)
+        anchor: Segment | None = None
+        for d in pages:
+            anchor = next((s for s in d.document.segments if s.mode == "inner" and CREDIT_ANCHOR.search(s.plain)), None)
+            if anchor is not None:
+                break
+        if anchor is None:
+            page = next((d for d in pages if COPYRIGHT_DOC.search(d.href)), None)
+            inner = [s for s in page.document.segments if s.mode == "inner"] if page else []
+            anchor = inner[-1] if inner else None
+        if anchor is None or localname(anchor.element) not in ("p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6"):
+            log.info("Pagina del copyright non trovata: credito solo nei metadati OPF")
+            return False
+        el = anchor.element
+        new = etree.Element(el.tag)
+        if el.get("class"):
+            new.set("class", el.get("class"))
+        new.text = text
+        new.tail = el.tail
+        el.addnext(new)
+        return True
 
     def _translate_title(self) -> str | None:
         """Titolo del libro nei metadati: tradotto (e salvato in memoria) oppure None se non riesce."""
@@ -276,7 +318,51 @@ class TranslationJob:
             self._translate_batch(doc, batch, depth=0)
 
     def _tm_key(self, seg: Segment) -> str:
-        return TranslationMemory.key(seg.source, self.src.code, self.tgt.code, self.model_id, self.settings.quality)
+        # La firma dei termini di glossario presenti nel segmento fa parte della chiave:
+        # cambiando il glossario vengono ritradotti solo i segmenti che contengono i termini cambiati.
+        sig = self._sig_cache.get(seg.source)
+        if sig is None:
+            sig = self.glossary.signature(seg.plain)
+            self._sig_cache[seg.source] = sig
+        quality = self.settings.quality + (f"|g:{sig}" if sig else "")
+        return TranslationMemory.key(seg.source, self.src.code, self.tgt.code, self.model_id, quality)
+
+    def _glossary_missing(self, seg: Segment, text: str) -> list[GlossaryTerm]:
+        return self.glossary.missing_in(seg.plain, strip_tags(text))
+
+    @staticmethod
+    def _glossary_hint(missing: list[GlossaryTerm]) -> str:
+        rules = "; ".join(f'"{g.source}" -> "{g.target}"' for g in missing)
+        return f"Use these glossary translations exactly (adapt only gender and number to the sentence): {rules}."
+
+    def _retry_glossary(self, doc: _Doc, seg: Segment, draft: str, missing: list[GlossaryTerm]) -> None:
+        """Traduzione valida ma che non rispetta il glossario: nuovi tentativi con i termini in evidenza.
+
+        Se nessun tentativo li rispetta si tiene la versione migliore e la si segnala nel report
+        (mai il testo originale: un termine sbagliato è meglio di un paragrafo non tradotto)."""
+        hint = self._glossary_hint(missing)
+        if seg.refs:
+            hint += " Keep every tag like <t1>…</t1> and <x1/> from the source."
+        tries = 0 if self.prompt_format == "translategemma" else max(1, self.settings.max_retries)
+        for attempt in range(tries):
+            self._wait_if_paused()
+            try:
+                text = self._request([seg], temperature=min(0.8, self.settings.temperature + 0.1 * attempt), hint=hint).get(1)
+            except (LLMCancelled, LLMConnectionError):
+                raise
+            except LLMError:
+                continue
+            if not text or self._validate(seg, text) is not None:
+                continue
+            still = self._glossary_missing(seg, text)
+            if not still:
+                self._accept(doc, seg, text)
+                return
+            if len(still) < len(missing):
+                draft, missing = text, still
+        self._accept(doc, seg, draft)
+        terms = ", ".join(g.source for g in missing)
+        self.issues.append(self._seg_issue(doc, seg, draft, t("glossario non rispettato: {terms}", terms=terms)))
 
     def _make_batches(self, segments: list[Segment]) -> list[list[Segment]]:
         cap = self.settings.batch_tokens or BATCH_CAP.get(self.settings.quality, 900)
@@ -321,14 +407,21 @@ class TranslationJob:
             results = {}
 
         failed: list[Segment] = []
+        off_glossary: list[tuple[Segment, str, list[GlossaryTerm]]] = []
         for i, seg in enumerate(batch, start=1):
             text = results.get(i)
             reason = t("segmento mancante nella risposta") if text is None else self._validate(seg, text)
             if reason is None:
-                self._accept(doc, seg, text)
+                missing = self._glossary_missing(seg, text)
+                if missing:
+                    off_glossary.append((seg, text, missing))
+                else:
+                    self._accept(doc, seg, text)
             else:
                 failed.append(seg)
                 log.debug("Segmento da rifare (%s): %s", reason, seg.plain[:80])
+        for seg, text, missing in off_glossary:
+            self._retry_glossary(doc, seg, text, missing)
 
         if not failed:
             return
@@ -416,7 +509,9 @@ class TranslationJob:
         out = dict(drafts)
         for i, seg in enumerate(batch, start=1):
             if i in reviewed and self._validate(seg, reviewed[i]) is None:
-                out[i] = reviewed[i]
+                # la revisione non deve "correggere" via i termini del glossario
+                if len(self._glossary_missing(seg, reviewed[i])) <= len(self._glossary_missing(seg, drafts[i])):
+                    out[i] = reviewed[i]
         return out
 
     def _retry_single(self, doc: _Doc, seg: Segment, last_error: str) -> None:
@@ -439,6 +534,10 @@ class TranslationJob:
             problem = self._validate(seg, text)
             if problem is None:
                 self._accept(doc, seg, text)
+                missing = self._glossary_missing(seg, text)
+                if missing:
+                    self.issues.append(self._seg_issue(doc, seg, text, t("glossario non rispettato: {terms}",
+                                                                         terms=", ".join(g.source for g in missing))))
                 return
             reason = problem
             # il testo è buono ma i tag no: lo si tiene come ripiego
@@ -538,6 +637,8 @@ class TranslationJob:
         self._apply(doc, seg, text, from_cache=False)
 
     def _apply(self, doc: _Doc, seg: Segment, text: str, from_cache: bool) -> None:
+        if self.typography is not None and text is not seg.source:
+            text = normalize(text, self.typography, seg.source)
         warnings = doc.document.apply(seg, text)
         if warnings and not from_cache:
             log.debug("Avvisi ricostruzione %s: %s", seg.seg_id, warnings)
@@ -610,6 +711,18 @@ def default_output_path(source: Path, target_code: str, folder: Path | None = No
     """«Titolo [IT].epub» accanto all'originale, oppure nella cartella indicata."""
     name = f"{source.stem} [{target_code.upper()}].epub"
     return (folder / name) if folder else source.with_name(name)
+
+
+def full_text(book: EpubBook) -> str:
+    """Tutto il testo del libro, dialoghi brevi compresi (per cercare i nomi dei personaggi)."""
+    out: list[str] = []
+    for item in book.text_documents():
+        try:
+            doc = XhtmlDocument(item.href, book.read(item.href))
+        except Exception:
+            continue
+        out.extend(s.plain for s in doc.segments if s.plain.strip())
+    return "\n".join(out)
 
 
 def sample_text(book: EpubBook, max_tokens: int = 6000) -> str:

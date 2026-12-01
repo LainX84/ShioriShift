@@ -25,6 +25,15 @@
 - [x] Measured speed benchmark per model (instead of estimates)
 - [x] Paths stored relative to the program folder; output folder option
 
+### Next
+- [x] Glossary compliance check with targeted retries; glossary-aware translation memory
+- [x] Series glossary shared by all volumes
+- [x] Typography normalization to the original's style
+- [x] Translation credit on the copyright page and in the OPF
+- [ ] Per-book key that tells apart volumes with the same file name (today only the story context is protected)
+- [ ] Side-by-side review export (HTML/CSV) with the automatic checks
+- [ ] epubcheck validation after writing (optional, if installed)
+
 
 ---
 
@@ -50,3 +59,12 @@
 - [x] Supporto ai modelli specifici per traduzione (es. TranslateGemma) con il loro formato di prompt
 - [x] Benchmark di velocità misurato per modello (al posto delle stime)
 - [x] Percorsi salvati relativi alla cartella del programma; scelta della cartella di destinazione
+
+### Prossimi passi
+- [x] Controllo del rispetto del glossario con nuovi tentativi mirati; memoria di traduzione legata al glossario
+- [x] Glossario della serie condiviso da tutti i volumi
+- [x] Uniformazione tipografica allo stile dell'originale
+- [x] Credito della traduzione nella pagina del copyright e nell'OPF
+- [ ] Chiave per libro che distingua volumi con lo stesso nome di file (oggi è protetto solo il contesto della storia)
+- [ ] Esportazione affiancata per la revisione (HTML/CSV) con i controlli automatici
+- [ ] Validazione con epubcheck dopo la scrittura (facoltativa, se installato)

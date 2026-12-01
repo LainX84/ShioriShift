@@ -5,6 +5,40 @@
 <a id="english"></a>
 ## 🇬🇧 English
 
+### Unreleased
+
+**Added**
+- Optional online series lookup in *Story context*: AniList (characters, genders, aliases, synopsis without
+  spoilers), Wikipedia (summary and official title in the target language) and the series' Fandom wiki (guessed
+  automatically or entered by hand: infobox genders/aliases, world-specific terms). Only characters and terms that
+  appear in the book are kept; the data is passed to the analysis as reference and also fills unknown genders and
+  aliases without overwriting what you entered. A *Fill in from online data only* button works without the model.
+  Only the series title is sent; responses are cached for 14 days in `cache/web/`.
+- *Source* column in the characters table (book or online source).
+- **Glossary enforcement.** After each translation ShioriShift checks that the locked glossary terms found in the
+  source are rendered as in the glossary (tolerant to gender and plural: *Lama di Mana* → *Lame di Mana*). If not,
+  the segment is retried with the terms highlighted in the prompt; if it still fails the best version is kept and
+  listed in the report as "glossary not followed" (never the untranslated original). The review pass can no longer
+  undo glossary terms.
+- **Glossary-aware translation memory.** The memory key includes a fingerprint of the glossary terms in the segment:
+  after a glossary change only the segments containing the changed terms are retranslated, everything else is reused.
+- **Series glossary** (`epub_context/series/<series>_glossary.json`, new *Series (all volumes)* tab): priority
+  story terms < global < series < book.
+- **Typography normalization** (option, on by default): quotation marks (“ ”, « », "), ellipses (… / ...),
+  apostrophes (’ / ') and em-dash spacing follow the dominant style of the original book; a closing or opening
+  quotation mark the model forgot is restored when the original has it.
+- **Translation credit** (option, on by default): a line such as *“Traduzione in italiano a cura di ShioriShift by
+  LainX84 mediante AI”* is added right after the original translator's line on the copyright page (same style), and a
+  `dc:contributor` with MARC role `trl` is added to the OPF. The original credit is left unchanged.
+
+**Fixed**
+- Volume numbers in file names with underscores (`Magirevo_v01_Eng`) were not recognized, so the series key
+  included the volume.
+- A story context saved for another volume with the same file name (e.g. Vol. 9) is no longer loaded for Vol. 1:
+  narrator, point of view and summary could be wrong.
+- Fandom infobox: an empty field (`| alias =`) took the next line as its value (`| race = Vampire` ended up among
+  the aliases).
+
 ### 1.0.0 — 2026-11-26
 
 First public release, rewritten from scratch by **LainX84** starting from an earlier private prototype.
@@ -60,6 +94,42 @@ First public release, rewritten from scratch by **LainX84** starting from an ear
 
 <a id="italiano"></a>
 ## 🇮🇹 Italiano
+
+### Non ancora rilasciato
+
+**Aggiunto**
+- Ricerca online facoltativa della serie in *Contesto storia*: AniList (personaggi, genere, alias, trama senza
+  spoiler), Wikipedia (riassunto e titolo ufficiale nella lingua di destinazione) e la wiki Fandom della serie
+  (trovata in automatico o indicata a mano: genere/alias dalle infobox, termini del mondo narrativo). Si tengono solo
+  i personaggi e i termini che compaiono nel libro; i dati vengono passati all'analisi come riferimento e completano
+  anche generi e alias mancanti senza sovrascrivere quello che hai inserito. Il pulsante *Completa solo dai dati
+  online* funziona anche senza il modello. Viene inviato solo il titolo della serie; le risposte restano in cache per
+  14 giorni in `cache/web/`.
+- Colonna *Fonte* nella tabella dei personaggi (libro o fonte online).
+- **Rispetto del glossario.** Dopo ogni traduzione ShioriShift controlla che i termini bloccati presenti
+  nell'originale siano resi come da glossario (con tolleranza per genere e plurale: *Lama di Mana* → *Lame di Mana*).
+  Altrimenti il segmento viene ritradotto con i termini evidenziati nel prompt; se non basta si tiene la versione
+  migliore e la si segnala nel report come «glossario non rispettato» (mai il testo originale non tradotto).
+  La passata di revisione non può più annullare i termini del glossario.
+- **Memoria di traduzione legata al glossario.** La chiave della memoria include un'impronta dei termini del
+  glossario presenti nel segmento: dopo una modifica al glossario vengono ritradotti solo i segmenti che contengono i
+  termini cambiati, tutto il resto viene riusato.
+- **Glossario della serie** (`epub_context/series/<serie>_glossary.json`, nuova scheda *Serie (tutti i volumi)*):
+  priorità termini della storia < globale < serie < libro.
+- **Uniformazione tipografica** (opzione, attiva di default): virgolette (“ ”, « », "), puntini di sospensione
+  (… / ...), apostrofi (’ / ') e spaziatura dei trattini lunghi seguono lo stile dominante del libro originale; la
+  virgoletta di chiusura o apertura dimenticata dal modello viene ripristinata quando l'originale ce l'ha.
+- **Credito della traduzione** (opzione, attiva di default): una riga come *«Traduzione in italiano a cura di
+  ShioriShift by LainX84 mediante AI»* viene aggiunta subito dopo quella del traduttore originale nella pagina del
+  copyright (stesso stile), e nell'OPF un `dc:contributor` con ruolo MARC `trl`. Il credito originale resta invariato.
+
+**Corretto**
+- I numeri di volume nei nomi di file con trattino basso (`Magirevo_v01_Eng`) non venivano riconosciuti, quindi la
+  chiave della serie includeva il volume.
+- Un contesto della storia salvato per un altro volume con lo stesso nome di file (es. Vol. 9) non viene più caricato
+  per il Vol. 1: narratore, punto di vista e riassunto potevano essere sbagliati.
+- Infobox Fandom: un campo vuoto (`| alias =`) prendeva come valore la riga successiva (`| race = Vampire` finiva
+  tra gli alias).
 
 ### 1.0.0 — 2026-11-26
 
