@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -103,6 +103,14 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(self.pages[key])
         sv.addStretch(1)
 
+        self.update_button = QPushButton()
+        self.update_button.setProperty("variant", "primary")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.clicked.connect(lambda _=False: self.show_update())
+        self.update_button.hide()
+        sv.addWidget(self.update_button)
+        sv.addSpacing(6)
+
         badge = QFrame()
         badge.setObjectName("EngineBadge")
         bv = QVBoxLayout(badge)
@@ -129,6 +137,10 @@ class MainWindow(QMainWindow):
         state.navigate.connect(self.go)
         state.engine_status.connect(self._engine_status)
         state.settings_changed.connect(self._refresh_badge)
+        state.update_found.connect(self._update_found)
+        self._update_found(state.update_info)  # finestra ricreata dopo il cambio lingua
+        if not state.auto_update_checked:
+            QTimer.singleShot(4000, state.auto_check_updates)  # dopo l'avvio, senza rallentarlo
         self._engine_status(state.engine_state, "")
         self.go("translate")
         if state.settings.window_geometry:
@@ -144,6 +156,21 @@ class MainWindow(QMainWindow):
             if self.stack.currentWidget() is page:
                 return key
         return "translate"
+
+    def _update_found(self, info) -> None:  # noqa: ANN001
+        if info is None:
+            self.update_button.hide()
+            return
+        self.update_button.setText(t("⬆  Aggiornamento: v{version}", version=info.version))
+        self.update_button.setToolTip(t("È disponibile {app} {version}", app=APP_NAME, version=info.version))
+        self.update_button.show()
+
+    def show_update(self, info=None) -> None:  # noqa: ANN001
+        from app.gui.update_dialog import UpdateDialog
+
+        info = info or self.state.update_info
+        if info is not None:
+            UpdateDialog(self.state, info, self).exec()
 
     def _refresh_badge(self) -> None:
         if self.state.engine_state in ("off", "error"):
@@ -174,8 +201,13 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             page = self.pages["translate"]
-            if getattr(page, "job", None):
-                page.job.cancel_event.set()  # type: ignore[union-attr]
+            cancel = page.job.cancel_event if getattr(page, "job", None) else getattr(page, "_cancel", None)  # type: ignore[union-attr]
+            if cancel is not None:
+                cancel.set()
+            # il worker finisce il segmento in corso e lo salva: si aspetta poco prima di chiudere SQLite
+            from PySide6.QtCore import QThreadPool
+
+            QThreadPool.globalInstance().waitForDone(5000)
         self.save_geometry()
         self.state.shutdown()
         event.accept()

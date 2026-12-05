@@ -20,7 +20,7 @@ WIN = sys.platform == "win32"
 VENV_PY = VENV / ("Scripts/python.exe" if WIN else "bin/python")
 VENV_PYW = VENV / ("Scripts/pythonw.exe" if WIN else "bin/python")
 NO_WINDOW = 0x08000000 if WIN else 0
-MIN_PY = (3, 11)
+MIN_PY = (3, 11, 4)
 
 
 def deps_available() -> bool:
@@ -128,7 +128,7 @@ def first_setup() -> None:
 
 def main() -> None:
     if sys.version_info < MIN_PY:
-        message("ShioriShift", "Serve Python 3.11 o superiore.\nPython 3.11 or newer is required.\n\nhttps://www.python.org/downloads/")
+        message("ShioriShift", "Serve Python 3.11.4 o superiore.\nPython 3.11.4 or newer is required.\n\nhttps://www.python.org/downloads/")
         sys.exit(1)
     if deps_available():
         start_app()

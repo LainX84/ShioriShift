@@ -38,6 +38,9 @@ def _dynamic_keys() -> set[str]:
     from app.engine.translation_models import PROMPT_FORMATS
 
     keys |= set(PROMPT_FORMATS.values())
+    from app.engine.review_export import CHECKS
+
+    keys |= set(CHECKS.values())
     keys |= {lang.label for lang in LANGUAGES} | {m.notes for m in CATALOG} | {tag for m in CATALOG for tag in m.tags}
     return keys
 

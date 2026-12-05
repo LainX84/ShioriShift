@@ -18,12 +18,16 @@ python "ShioriShift.pyw"
 ```
 
 ### Guidelines
-- Python ≥ 3.11, type hints, `pathlib`, `logging`; keep `ruff check app` clean.
+- Python ≥ 3.11.4, type hints, `pathlib`, `logging`; keep `ruff check app` clean.
 - Keep layers separate: `epub/` (format), `engine/` (translation logic), `llm/` (providers, no UI),
   `models/` (hardware, catalog, downloads), `gui/` (presentation only).
 - **Every UI string goes through `t()`** (source text in Italian) and needs an English entry in `app/i18n_en.py`;
   `app/tests/test_i18n.py` fails otherwise. Do not call `t()` at module import time.
 - Never let a single bad model answer abort a whole book: add a recovery path and a report entry instead.
+  Conversely, never accept a truncated, empty or untranslated answer as a translation, and never store a fallback
+  (original text) in the translation memory: it must be retried on the next run.
+- The `<tN>…</tN>` / `<xN/>` placeholders and the `<seg id="N">` wrapper are a contract between `epub/segmenter.py`,
+  `engine/prompts.py` and `engine/translator.py`: change them only together, with tests.
 - Add or update tests in `app/tests/` for every change to `epub/`, `engine/`, `llm/` or `models/`;
   tests must not need a real model or network access.
 - Do not commit models, `config/`, `cache/`, `logs/` or copyrighted EPUBs (see `.gitignore`).
@@ -34,6 +38,17 @@ python "ShioriShift.pyw"
 When behaviour changes, update both the English and Italian sections of
 `README.MD`, `ARCHITECTURE.md`, `SPEC.MD`, `TASKS.md` and `CHANGELOG.md`.
 If the UI changes visibly, refresh the screenshots with `python tools/screenshots.py` (no model needed).
+
+### Releasing
+1. Set the same version in `app/__init__.py` (`__version__`) and `pyproject.toml`: the release build fails otherwise.
+2. In `CHANGELOG.md` rename *Unreleased* / *Non ancora rilasciato* to the version and date, in both languages.
+3. Commit, then push a tag `vX.Y.Z`: GitHub Actions builds the packages and publishes the release. Paste the changelog
+   section as the release notes: the in-app update dialog shows them.
+
+### Claude Code agents
+`.claude/agents/` contains four project subagents for Claude Code: `epub-parser-engineer` (`epub/`), `llm-backend-architect`
+(`llm/`, `models/`, orchestration), `ln-localization-specialist` (prompts, glossary, typography) and the read-only
+`qa-integrity-reviewer`. Each one is limited to its own layer; using them is optional.
 
 ### License
 By contributing you agree that your contribution is released under the project license, GPL-3.0-or-later.
@@ -61,13 +76,16 @@ python "ShioriShift.pyw"
 ```
 
 ### Linee guida
-- Python ≥ 3.11, type hint, `pathlib`, `logging`; `ruff check app` deve restare pulito.
+- Python ≥ 3.11.4, type hint, `pathlib`, `logging`; `ruff check app` deve restare pulito.
 - Livelli separati: `epub/` (formato), `engine/` (logica di traduzione), `llm/` (provider, niente UI),
   `models/` (hardware, catalogo, download), `gui/` (solo presentazione).
 - **Ogni stringa dell'interfaccia passa da `t()`** (testo sorgente in italiano) e richiede la voce inglese in
   `app/i18n_en.py`; altrimenti `app/tests/test_i18n.py` fallisce. Non chiamare `t()` durante l'import dei moduli.
 - Una singola risposta sbagliata del modello non deve mai interrompere un libro: aggiungi un percorso di recupero e una
-  voce nel report.
+  voce nel report. Al contrario, una risposta troncata, vuota o non tradotta non va mai accettata come traduzione, e un
+  ripiego (testo originale) non va mai salvato nella memoria di traduzione: deve essere ritentato al lancio successivo.
+- I segnaposto `<tN>…</tN>` / `<xN/>` e il contenitore `<seg id="N">` sono un contratto tra `epub/segmenter.py`,
+  `engine/prompts.py` e `engine/translator.py`: si cambiano solo insieme, con i test.
 - Aggiungi o aggiorna i test in `app/tests/` per ogni modifica a `epub/`, `engine/`, `llm/` o `models/`;
   i test non devono richiedere un modello reale né la rete.
 - Non caricare modelli, `config/`, `cache/`, `logs/` o EPUB protetti da copyright (vedi `.gitignore`).
@@ -79,6 +97,18 @@ python "ShioriShift.pyw"
 Quando cambia il comportamento, aggiorna sia la sezione inglese sia quella italiana di
 `README.MD`, `ARCHITECTURE.md`, `SPEC.MD`, `TASKS.md` e `CHANGELOG.md`.
 Se l'interfaccia cambia in modo visibile, rigenera gli screenshot con `python tools/screenshots.py` (non serve un modello).
+
+### Pubblicare una versione
+1. Imposta la stessa versione in `app/__init__.py` (`__version__`) e in `pyproject.toml`: altrimenti la build della
+   release fallisce.
+2. In `CHANGELOG.md` rinomina *Unreleased* / *Non ancora rilasciato* con versione e data, in entrambe le lingue.
+3. Fai il commit, poi pubblica un tag `vX.Y.Z`: GitHub Actions crea i pacchetti e pubblica la release. Incolla la sezione
+   del changelog come note della release: la finestra di aggiornamento del programma le mostra.
+
+### Agent di Claude Code
+`.claude/agents/` contiene quattro subagent di progetto per Claude Code: `epub-parser-engineer` (`epub/`),
+`llm-backend-architect` (`llm/`, `models/`, orchestrazione), `ln-localization-specialist` (prompt, glossario,
+tipografia) e `qa-integrity-reviewer`, in sola lettura. Ognuno è limitato al proprio livello; usarli è facoltativo.
 
 ### Licenza
 Contribuendo accetti che il tuo contributo sia distribuito con la licenza del progetto, GPL-3.0-or-later.

@@ -9,9 +9,12 @@ tutto il pacchetto e talvolta lo rovina).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import logging
 import posixpath
 from pathlib import Path
+import re
+import shutil
 from urllib.parse import unquote
 import zipfile
 
@@ -29,6 +32,32 @@ NCX_TYPE = "application/x-dtbncx+xml"
 
 class EpubError(Exception):
     pass
+
+
+def _fixed_name(info: zipfile.ZipInfo) -> str:
+    """Nome della voce: i nomi non ASCII senza il flag UTF-8 (bit 0x800) vengono letti da zipfile come
+    cp437, ma quasi sempre sono UTF-8 scritto da strumenti che non impostano il flag."""
+    name = info.filename
+    if info.flag_bits & 0x800 or name.isascii():
+        return name
+    try:
+        return name.encode("cp437").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return name
+
+
+def open_zip(path: Path) -> zipfile.ZipFile:
+    """Apre l'archivio correggendo i nomi non UTF-8 (vedi _fixed_name). ``orig_filename`` resta quello
+    grezzo, così zipfile riesce ancora a confrontarlo con l'intestazione locale in lettura."""
+    zf = zipfile.ZipFile(path)
+    for info in zf.infolist():
+        fixed = _fixed_name(info)
+        if fixed != info.filename:
+            if zf.NameToInfo.get(info.filename) is info:
+                del zf.NameToInfo[info.filename]
+            info.filename = fixed
+            zf.NameToInfo[fixed] = info
+    return zf
 
 
 @dataclass(slots=True)
@@ -57,6 +86,8 @@ class EpubBook:
     spine: list[str]
     cover_href: str | None = None
     _names: list[str] = field(default_factory=list)
+    # voci della spine il cui file non esiste nell'archivio (href, o «#idref» se manca nel manifest)
+    missing_spine: list[str] = field(default_factory=list)
 
     # ------------------------------------------------------------------ open
     @classmethod
@@ -64,7 +95,7 @@ class EpubBook:
         path = Path(path)
         if not zipfile.is_zipfile(path):
             raise EpubError("Il file non è un EPUB valido (non è un archivio zip).")
-        with zipfile.ZipFile(path) as zf:
+        with open_zip(path) as zf:
             names = zf.namelist()
             check_drm(zf, names)
             opf_path = cls._find_opf(zf, names)
@@ -85,11 +116,19 @@ class EpubBook:
                 properties=item.get("properties") or "",
             )
 
-        spine = [
-            ref.get("idref", "")
-            for ref in opf_root.iter(f"{{{NS_OPF}}}itemref")
-            if ref.get("idref") in manifest
-        ]
+        spine: list[str] = []
+        missing_spine: list[str] = []
+        known = set(names)
+        for ref in opf_root.iter(f"{{{NS_OPF}}}itemref"):
+            idref = ref.get("idref", "")
+            if idref not in manifest:
+                missing_spine.append(f"#{idref}")
+                continue
+            spine.append(idref)
+            if manifest[idref].href not in known:
+                missing_spine.append(manifest[idref].href)
+        if missing_spine:
+            log.warning("Voci della spine senza file nell'EPUB: %s", ", ".join(missing_spine))
 
         metadata = cls._read_metadata(opf_root)
         cover = cls._find_cover(opf_root, manifest, names)
@@ -101,6 +140,7 @@ class EpubBook:
             spine=spine,
             cover_href=cover,
             _names=names,
+            missing_spine=missing_spine,
         )
 
     @staticmethod
@@ -154,7 +194,7 @@ class EpubBook:
 
     # ----------------------------------------------------------------- query
     def read(self, name: str) -> bytes:
-        with zipfile.ZipFile(self.path) as zf:
+        with open_zip(self.path) as zf:
             return zf.read(name)
 
     def cover_bytes(self) -> bytes | None:
@@ -202,27 +242,54 @@ class EpubBook:
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         tmp = destination.with_suffix(destination.suffix + ".tmp")
-        with zipfile.ZipFile(self.path) as src, zipfile.ZipFile(tmp, "w") as dst:
-            # Lo standard richiede "mimetype" come prima voce, non compressa.
-            dst.writestr(zipfile.ZipInfo("mimetype"), b"application/epub+zip", compress_type=zipfile.ZIP_STORED)
-            for info in src.infolist():
-                if info.filename == "mimetype":
-                    continue
-                data = replacements.get(info.filename)
-                if data is None:
-                    data = src.read(info.filename)
-                    if info.filename == self.opf_path:
+        try:
+            with open_zip(self.path) as src, zipfile.ZipFile(tmp, "w") as dst:
+                # Lo standard richiede "mimetype" come prima voce, non compressa.
+                dst.writestr(zipfile.ZipInfo("mimetype"), b"application/epub+zip", compress_type=zipfile.ZIP_STORED)
+                written = {"mimetype"}
+                for entry in src.infolist():
+                    name = entry.filename
+                    if name in written:
+                        if name != "mimetype":
+                            log.warning("Voce duplicata nell'EPUB ignorata: %s", name)
+                        continue
+                    written.add(name)
+                    info = src.getinfo(name)  # con nomi duplicati zipfile legge l'ultima voce: la stessa qui
+                    data = replacements.get(name)
+                    modified = data is not None
+                    if data is None and name == self.opf_path and (language_code or title or contributor):
+                        data = src.read(info)
                         if language_code:
                             data = _set_opf_language(data, language_code)
                         if title:
                             data = _set_opf_title(data, title)
                         if contributor:
                             data = _add_opf_contributor(data, contributor)
-                new_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                new_info.external_attr = info.external_attr
-                compress = zipfile.ZIP_STORED if info.is_dir() else zipfile.ZIP_DEFLATED
-                dst.writestr(new_info, data, compress_type=compress)
-        tmp.replace(destination)
+                        modified = True
+                    # nome corretto (UTF-8): zipfile imposta da sé il flag 0x800 per i nomi non ASCII
+                    new_info = zipfile.ZipInfo(name, date_time=info.date_time)
+                    new_info.external_attr = info.external_attr
+                    new_info.comment = info.comment
+                    if info.is_dir():
+                        compress = zipfile.ZIP_STORED
+                    elif modified:
+                        compress = zipfile.ZIP_DEFLATED
+                    elif info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                        compress = info.compress_type  # le immagini STORED restano STORED
+                    else:
+                        compress = zipfile.ZIP_DEFLATED  # bzip2/lzma: non supportati dai lettori EPUB
+                    new_info.compress_type = compress
+                    if modified:
+                        dst.writestr(new_info, data, compress_type=compress)
+                    else:
+                        # contenuto copiato a flusso: identico byte per byte, senza caricarlo tutto in memoria
+                        new_info.file_size = info.file_size
+                        with src.open(info) as fin, dst.open(new_info, "w", force_zip64=info.file_size > 0x7FFFFFFF) as fout:
+                            shutil.copyfileobj(fin, fout, 1 << 20)
+            tmp.replace(destination)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         log.info("EPUB salvato: %s", destination)
 
 
@@ -279,12 +346,28 @@ def _set_opf_title(data: bytes, title: str) -> bytes:
         return data
 
 
+def _ensure_opf_prefix(data: bytes) -> bytes:
+    """Dichiara ``xmlns:opf`` su <package> se manca, così gli attributi opf:role/opf:file-as non
+    vengono serializzati con un prefisso inventato (``ns0``)."""
+    m = re.search(rb"<(?:[A-Za-z_][\w.-]*:)?package\b", data)
+    if m is None or re.search(rb"xmlns:opf\s*=", data[: data.find(b">", m.end()) + 1]):
+        return data
+    return data[: m.end()] + f' xmlns:opf="{NS_OPF}"'.encode() + data[m.end() :]
+
+
 def _add_opf_contributor(data: bytes, name: str, role: str = "trl") -> bytes:
     """Aggiunge un dc:contributor (ruolo MARC «trl» = traduttore) se non c'è già."""
     try:
         parser = etree.XMLParser(recover=True, resolve_entities=False, remove_blank_text=False)
         tree = etree.fromstring(data, parser).getroottree()
         root = tree.getroot()
+        if not (root.get("version") or "").startswith("3") and root.nsmap.get("opf") != NS_OPF:
+            # EPUB 2: serve il prefisso «opf» per opf:role
+            if "opf" in root.nsmap:
+                log.warning("Prefisso «opf» già usato per un altro namespace nell'OPF")
+            else:
+                tree = etree.fromstring(_ensure_opf_prefix(data), parser).getroottree()
+                root = tree.getroot()
         metadata = root.find(f"{{{NS_OPF}}}metadata")
         if metadata is None:
             metadata = root.find("metadata")
@@ -309,19 +392,50 @@ def _add_opf_contributor(data: bytes, name: str, role: str = "trl") -> bytes:
         return data
 
 
-def _set_opf_language(data: bytes, code: str) -> bytes:
+XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+
+
+def _same_lang(value: str | None, source: str) -> bool:
+    v, s = (value or "").strip().lower(), source.strip().lower()
+    return bool(v) and bool(s) and (v == s or v.split("-")[0] == s.split("-")[0])
+
+
+def _set_opf_language(data: bytes, code: str, now: datetime | None = None) -> bytes:
+    """Lingua del libro tradotto: il primo dc:language diventa ``code`` e gli altri vengono tolti; il
+    xml:lang di dc:title (se era la lingua di partenza) e dcterms:modified (EPUB 3) vengono aggiornati."""
     try:
         parser = etree.XMLParser(recover=True, resolve_entities=False, remove_blank_text=False)
         tree = etree.fromstring(data, parser).getroottree()
         root = tree.getroot()
-        changed = False
-        for el in root.iter(f"{{{NS_DC}}}language"):
-            el.text = code
-            changed = True
-        if root.get("{http://www.w3.org/XML/1998/namespace}lang"):
-            root.set("{http://www.w3.org/XML/1998/namespace}lang", code)
-        if not changed:
+        languages = list(root.iter(f"{{{NS_DC}}}language"))
+        if not languages:
             return data
+        source = (languages[0].text or "").strip()
+        languages[0].text = code
+        for el in languages[1:]:
+            parent = el.getparent()
+            if parent is not None:
+                prev = el.getprevious()
+                # toglie anche l'a capo che precedeva l'elemento rimosso
+                if prev is not None and prev.tail is not None and not prev.tail.strip() and el.tail is not None:
+                    prev.tail = el.tail
+                parent.remove(el)
+        if source:
+            for title in root.iter(f"{{{NS_DC}}}title"):
+                if _same_lang(title.get(XML_LANG), source):
+                    title.set(XML_LANG, code)
+        if root.get(XML_LANG):
+            root.set(XML_LANG, code)
+        if (root.get("version") or "").startswith("3"):
+            stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            modified = next((m for m in root.iter(f"{{{NS_OPF}}}meta") if m.get("property") == "dcterms:modified"), None)
+            if modified is None:
+                metadata = root.find(f"{{{NS_OPF}}}metadata")
+                if metadata is not None:
+                    modified = etree.SubElement(metadata, f"{{{NS_OPF}}}meta", property="dcterms:modified")
+                    modified.tail = "\n"
+            if modified is not None:
+                modified.text = stamp
         return etree.tostring(tree, xml_declaration=True, encoding="utf-8")
     except Exception as exc:  # pragma: no cover - mai bloccare il salvataggio per la lingua
         log.warning("Impossibile aggiornare la lingua nell'OPF: %s", exc)

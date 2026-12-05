@@ -154,7 +154,7 @@ def _nvidia_gpus() -> list[GPUInfo]:
 def _windows_gpus() -> list[GPUInfo]:
     # AdapterRAM di WMI è limitato a 4 GB: si legge il valore a 64 bit dal registro.
     script = (
-        "$k='HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}';"
+        "$k='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}';"
         "Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object {"
         "$p=Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue;"
         "if($p.DriverDesc){$m=$p.'HardwareInformation.qwMemorySize';if(-not $m){$m=$p.'HardwareInformation.MemorySize'};"

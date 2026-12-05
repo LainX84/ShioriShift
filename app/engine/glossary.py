@@ -11,6 +11,86 @@ import re
 
 log = logging.getLogger(__name__)
 
+# Caratteri CJK (kana, kanji, hangul, katakana a mezza larghezza): niente spazi tra le parole,
+# quindi i termini si cercano come sottostringhe, senza confini di parola.
+_CJK_CHARS = "\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\uff66-\uff9f"
+CJK_RE = re.compile(f"[{_CJK_CHARS}]")
+
+# Onorifici giapponesi romanizzati che possono seguire un nome col trattino («Kirito-kun»).
+HONORIFICS = (
+    "oneesan", "oniisan", "neesan", "niisan", "senpai", "sensei", "chama", "chan", "sama", "dono",
+    "nee", "nii", "san", "kun", "tan", "han", "shi",
+)
+HONORIFIC_RE = rf"(?:{'|'.join(HONORIFICS)})"
+_HONORIFIC_SUFFIX = rf"(?=-{HONORIFIC_RE}(?![\w]))"
+
+# Nomi propri che in inglese sono anche parole comuni («Will», «Rose», «Hope»…): a inizio frase
+# l'iniziale maiuscola non dice nulla, quindi lì l'occorrenza non conta come nome.
+COMMON_WORD_NAMES = frozenset(
+    """will rose hope grace mark faith joy may june april august bill pat sue rob jack frank lily daisy ruby
+    amber iris violet dawn eve summer autumn sky river hunter chase drew gene art ray rich sandy penny holly
+    ivy jade crystal pearl star angel honey sunny rusty buck dean guy lance miles nick norm rocky grant
+    hazel heather olive poppy sage cliff dale glen heath brook mercy charity patience prudence constance
+    honor justice destiny harmony melody serenity trinity unity liberty bliss cherry ginger sterling ash
+    birch rowan reed robin wren jay hawk wolf fox bear""".split()
+)
+_SENTENCE_END = ".!?…。！？"
+
+
+def at_sentence_start(text: str, pos: int) -> bool:
+    """La posizione ``pos`` è all'inizio di una frase (dopo virgolette, parentesi e trattini)."""
+    before = re.sub(r"<[^>]+>", "", text[:pos]).rstrip(" \t\"“”‘'«»「」『』([—–-")
+    return not before or before[-1] in _SENTENCE_END or before.endswith("\n")
+
+
+def term_pattern(source: str) -> re.Pattern[str]:
+    """Espressione che trova ``source`` nel testo.
+
+    * Termini con caratteri CJK: sottostringa, senza confini di parola (\\w comprende kanji e kana).
+    * Altri termini: parola intera, con eventuale plurale/genitivo inglese (mana != manage) e
+      onorifico col trattino («Kirito-kun»); gli spazi non scavalcano gli a capo, così nei lotti
+      uniti con righe vuote un termine non viene trovato a cavallo di due segmenti.
+    * Nomi che sono anche parole comuni («Will», «Rose»): l'iniziale deve essere maiuscola anche nel
+      testo; tutti gli altri termini ignorano le maiuscole («Magic Stone» = «magic stone»).
+    """
+    source = source.strip()
+    if CJK_RE.search(source):
+        words = r"[^\S\n]*".join(re.escape(w) for w in source.split())
+        return re.compile(words, re.IGNORECASE)
+    # apostrofo dritto o curvo indifferente: "Witch's Broom" = "Witch’s Broom"
+    words = r"[^\S\n]+".join(re.sub(r"['’]", "['’]", re.escape(w)) for w in source.split())
+    first = source[0]
+    # Solo i nomi che sono anche parole comuni («Will», «Rose», «Hope») richiedono la maiuscola nel testo:
+    # per gli altri termini («Mana», «Magic Stone») si accetta anche il minuscolo, come prima.
+    if first.isupper() and " " not in source and source.casefold() in COMMON_WORD_NAMES:
+        head = re.escape(first)
+        rest = words[len(head):]
+        body = f"{head}(?i:{rest})" if rest else head
+        flags = 0
+    else:
+        body = words
+        flags = re.IGNORECASE
+    # un onorifico usato come termine («senpai», «-san») si trova anche attaccato al nome
+    if not first.isalnum():
+        before = ""
+    elif source.casefold().lstrip("-") in HONORIFICS:
+        before = r"(?<!\w)"
+    else:
+        before = r"(?<![\w-])"
+    suffix = r"(?i:s|es|'s|’s)?"
+    return re.compile(rf"{before}{body}{suffix}(?:(?![\w-])|{_HONORIFIC_SUFFIX})", flags)
+
+
+def is_ambiguous_occurrence(source: str, text: str, match: re.Match[str]) -> bool:
+    """Occorrenza da ignorare: nome che è anche parola comune, a inizio frase o tutto maiuscolo."""
+    word = source.strip()
+    if " " in word or not word[:1].isupper() or word.casefold() not in COMMON_WORD_NAMES:
+        return False
+    found = match.group(0)
+    if len(found) > 1 and found.isupper() and not word.isupper():
+        return True  # «I WILL KILL YOU»: urlato, non il nome
+    return at_sentence_start(text, match.start())
+
 
 @dataclass(slots=True)
 class GlossaryTerm:
@@ -36,25 +116,24 @@ class Glossary:
             if t.source.strip() and t.target.strip():
                 unique[t.source.strip().casefold()] = GlossaryTerm(t.source.strip(), t.target.strip(), t.locked, t.note)
         self.terms = sorted(unique.values(), key=lambda t: t.source.casefold())
-        self._patterns = []
-        for t in sorted(self.terms, key=lambda t: len(t.source), reverse=True):
-            # apostrofo dritto o curvo indifferente: "Witch's Broom" = "Witch’s Broom"
-            words = r"\s+".join(re.sub(r"['’]", "['’]", re.escape(w)) for w in t.source.split())
-            # parola intera, con eventuale plurale/genitivo inglese (mana != manage)
-            pattern = re.compile(rf"(?<![\w-]){words}(?:s|es|'s|’s)?(?![\w-])", re.IGNORECASE)
-            self._patterns.append((pattern, t))
+        # prima i termini più lunghi: «Mana Stone» copre il «Mana» contenuto
+        self._patterns = [(term_pattern(t.source), t) for t in sorted(self.terms, key=lambda t: len(t.source), reverse=True)]
 
     def merged(self, other: Glossary) -> Glossary:
         """Nuovo glossario dove i termini di ``other`` hanno la precedenza."""
         return Glossary([*self.terms, *other.terms])
 
     def find_in(self, text: str) -> list[GlossaryTerm]:
+        """Termini presenti nel testo. Per i lotti, unire i segmenti con righe vuote ("\\n\\n"):
+        i termini di più parole non vengono cercati a cavallo di un a capo."""
         found: list[GlossaryTerm] = []
         covered: list[tuple[int, int]] = []
         for pattern, term in self._patterns:
             for m in pattern.finditer(text):
                 span = (m.start(), m.end())
                 if any(s <= span[0] < e or s < span[1] <= e for s, e in covered):
+                    continue
+                if is_ambiguous_occurrence(term.source, text, m):
                     continue
                 covered.append(span)
                 if term not in found:
@@ -136,13 +215,18 @@ def _norm(text: str) -> str:
 
 def _target_present(term: GlossaryTerm, text: str) -> bool:
     target = _norm(term.target)
+    if CJK_RE.search(target):
+        # lingue senza spazi: il termine deve comparire così com'è (spazi esclusi)
+        return re.sub(r"\s+", "", target) in re.sub(r"\s+", "", text)
     if term.keep_unchanged:
         words = r"\s+".join(re.escape(w) for w in target.split())
         return re.search(rf"(?<![\w-]){words}(?![\w-])", text) is not None
     words = re.findall(r"[^\W\d_]+", target)
     significant = [w for w in words if len(w) >= 4] or words
-    for w in significant:
-        stem = w if len(w) <= 3 else (w[:-1] if len(w) <= 5 else w[:-2])
-        if not re.search(rf"(?<!\w){re.escape(stem)}", text):
-            return False
-    return True
+    stems = [w if len(w) <= 3 else (w[:-1] if len(w) <= 5 else w[:-2]) for w in significant]
+    # Le parole del termine devono stare in sequenza: fra una radice e l'altra solo la fine della
+    # parola e al massimo due parolette di collegamento («Lame di Mana», «Scopa della Strega»).
+    # Così «Accademia Aristocratica Reale» non vale come «Accademia Reale».
+    gap = r"[^\W\d_]*(?:\W+[^\W\d_]{1,5}){0,2}\W+"
+    pattern = gap.join(re.escape(s) for s in stems)
+    return re.search(rf"(?<!\w){pattern}", text) is not None

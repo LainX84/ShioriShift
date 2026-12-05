@@ -13,12 +13,13 @@ nel libro. L'editor affiancato modifica questi testi e `apply_corrections`:
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.engine.credits import is_credit_text
 from app.engine.memory import TranslationMemory
 from app.epub.book import NCX_TYPE, EpubBook
 from app.epub.segmenter import NcxDocument, Segment, XhtmlDocument, check_tags, strip_tags
@@ -118,6 +119,10 @@ def write_report_json(output_path: Path, job: TranslationJob) -> None:
 
 
 # ------------------------------------------------------------------ segmenti
+def _is_credit_segment(seg: Segment) -> bool:
+    return is_credit_text(seg.plain)
+
+
 def _open_document(book: EpubBook, href: str) -> XhtmlDocument:
     data = book.read(href)
     is_ncx = any(i.href == href and i.media_type == NCX_TYPE for i in book.manifest.values())
@@ -190,18 +195,22 @@ def apply_corrections(report: Report, memory: TranslationMemory | None = None) -
         except Exception as exc:  # noqa: BLE001
             problems.append(t("{doc}: documento non leggibile ({exc})", doc=href, exc=exc))
             continue
-        if len(src_doc.segments) != len(out_doc.segments):
+        # la riga di credito aggiunta da ShioriShift (pagina del copyright) non ha corrispondente nell'originale
+        src_segs = [s for s in src_doc.segments if not _is_credit_segment(s)]
+        out_segs = [s for s in out_doc.segments if not _is_credit_segment(s)]
+        if len(src_segs) != len(out_segs):
             problems.append(t("{doc}: struttura diversa dall'originale, correzioni non applicate", doc=href))
             continue
         for item in items:
             index = _segment_index(src_doc, item)
-            if index < 0:
+            seg = src_doc.segments[index] if index >= 0 else None
+            pos = next((i for i, s in enumerate(src_segs) if s is seg), -1)
+            if seg is None or pos < 0:
                 problems.append(t("{doc}: segmento non trovato «{text}»", doc=href, text=strip_tags(item.source)[:60]))
                 continue
-            seg, target = src_doc.segments[index], out_doc.segments[index]
+            target = out_segs[pos]
             # elemento del libro tradotto + tag del documento originale
-            hybrid = Segment(seg_id=seg.seg_id, doc=href, source=seg.source, element=target.element, mode=seg.mode,
-                             refs=seg.refs, wrap=seg.wrap, lead_ws=seg.lead_ws, trail_ws=seg.trail_ws)
+            hybrid: Segment = replace(seg, doc=href, element=target.element)
             out_doc.apply(hybrid, item.edited or "")
             applied.append(item)
         if any(i in applied for i in items):

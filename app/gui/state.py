@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 import re
 import threading
+import time
 
 from app.i18n import t
 from PySide6.QtCore import QObject, Signal
@@ -47,6 +48,8 @@ class AppState(QObject):
     language_changed = Signal()
     theme_changed = Signal()
     output_changed = Signal()  # cambiata la cartella di destinazione predefinita
+    update_checked = Signal(object, str)  # (CheckResult | None, messaggio di errore) a fine verifica
+    update_found = Signal(object)  # UpdateInfo da segnalare nella barra laterale, None = nascondi
 
     def __init__(self) -> None:
         super().__init__()
@@ -66,6 +69,9 @@ class AppState(QObject):
         self._client_sig: tuple | None = None
         self._engine_lock = threading.Lock()
         self.engine_state = "off"
+        self.update_info = None  # UpdateInfo della versione nuova da segnalare (None = nessuna)
+        self.update_checking = False
+        self.auto_update_checked = False  # il controllo automatico si fa una sola volta per sessione
         from app.models.benchmark import BenchmarkStore
 
         self.benchmarks = BenchmarkStore(config_dir() / "benchmarks.json")
@@ -87,6 +93,63 @@ class AppState(QObject):
         if self.settings.output_mode == "folder" and self.settings.output_dir:
             return Path(self.settings.output_dir)
         return None
+
+    # --------------------------------------------------------------- updates
+    def auto_check_updates(self) -> None:
+        """Controllo all'avvio: solo se attivo e non già fatto nelle ultime 24 ore."""
+        from app.updates import check_due
+
+        if self.auto_update_checked:
+            return
+        self.auto_update_checked = True
+        if self.settings.check_updates and check_due(self.settings.last_update_check):
+            self.check_updates(manual=False)
+
+    def check_updates(self, manual: bool = True) -> bool:
+        """Verifica in background le Release GitHub; ritorna False se una verifica è già in corso."""
+        from app.gui.widgets import run_task
+        from app.updates import UpdateError, check_for_updates
+
+        if self.update_checking:
+            return False
+        self.update_checking = True
+
+        def work(include_prereleases: bool) -> tuple[object, str]:
+            try:
+                return check_for_updates(include_prereleases), ""
+            except UpdateError as exc:  # rete assente ecc.: niente traceback nel log
+                return None, str(exc)
+
+        def done(outcome: tuple[object, str]) -> None:
+            result, error = outcome
+            self.update_checking = False
+            if result is None:
+                log.warning("Verifica aggiornamenti non riuscita: %s", error)
+                self.update_checked.emit(None, error)
+                return
+            self.settings.last_update_check = time.time()
+            self.settings_manager.save(self.settings)
+            info = result.latest if result.update_available else None
+            if info is not None and info.version == self.settings.skipped_version and not manual:
+                log.info("Aggiornamenti: la versione %s è stata ignorata dall'utente", info.version)
+                info = None
+            self.update_info = info
+            self.update_found.emit(info)
+            self.update_checked.emit(result, "")
+
+        def failed(message: str) -> None:
+            self.update_checking = False
+            self.update_checked.emit(None, message)
+
+        run_task(work, self.settings.include_prereleases, on_done=done, on_error=failed)
+        return True
+
+    def skip_update(self, version: str) -> None:
+        """Non segnalare più questa versione (le successive sì)."""
+        self.settings.skipped_version = version
+        self.settings_manager.save(self.settings)
+        self.update_info = None
+        self.update_found.emit(None)
 
     # ------------------------------------------------------------------ book
     @property
@@ -216,7 +279,10 @@ class AppState(QObject):
     def _signature(self) -> tuple:
         return (astuple(self.settings.engine), self.secrets.get(self.settings.engine.cloud_preset))
 
-    def get_client(self, status=None) -> LLMClient:  # noqa: ANN001 - chiamare da thread secondario
+    def get_client(self, status=None, cancel: threading.Event | None = None) -> LLMClient:  # noqa: ANN001 - da thread secondario
+        """Client pronto all'uso; ``cancel`` interrompe il caricamento del modello (LLMCancelled)."""
+        from app.llm.base import LLMCancelled
+
         with self._engine_lock:
             sig = self._signature()
             if self._client is not None and self._client_sig == sig and self.engine_state == "ready":
@@ -224,15 +290,24 @@ class AppState(QObject):
             if self._client is not None:
                 self._client.stop()
                 self._client = None
-            self._set_engine("loading", "Avvio del motore…")
+            self._set_engine("loading", t("Avvio del motore…"))
             if self.settings.engine.provider == "builtin":
                 self.resolve_model_path()
                 sig = self._signature()
+            client: LLMClient | None = None
             try:
                 client = create_client(self.settings.engine, self.secrets)
-                client.start(status=lambda m: self._set_engine("loading", m) or (status(m) if status else None))
-            except Exception as exc:
-                self._set_engine("error", str(exc).splitlines()[0][:200])
+                client.start(status=lambda m: self._set_engine("loading", m) or (status(m) if status else None), cancel=cancel)
+            except BaseException as exc:
+                if client is not None:
+                    try:
+                        client.stop()  # mai lasciare un llama-server a metà caricamento
+                    except Exception:  # noqa: BLE001
+                        log.exception("Arresto del motore non riuscito")
+                if isinstance(exc, LLMCancelled):
+                    self._set_engine("off", t("Motore spento"))
+                else:
+                    self._set_engine("error", str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__)
                 raise
             self._client = client
             self._client_sig = sig
@@ -280,16 +355,27 @@ class AppState(QObject):
                 gen, prompt, method = run_benchmark(client, fmt, self.settings.translation.target_language)
             finally:
                 client.stop()
-                self._set_engine("off", "Motore spento")
+                self._set_engine("off", t("Motore spento"))
         return self.benchmarks.put_benchmark(path.name, gen, prompt, engine.context_size, method)
 
-    def stop_engine(self) -> None:
-        with self._engine_lock:
+    def stop_engine(self, timeout: float | None = None) -> bool:
+        """Ferma il motore. Con ``timeout`` (secondi; 0 = non aspettare) non blocca chi chiama se il
+        motore è occupato (es. caricamento di un modello in un altro thread): restituisce False."""
+        if timeout is None:
+            acquired = self._engine_lock.acquire()
+        else:
+            acquired = self._engine_lock.acquire(timeout=timeout) if timeout > 0 else self._engine_lock.acquire(blocking=False)
+        if not acquired:
+            return False
+        try:
             if self._client is not None:
                 self._client.stop()
             self._client = None
             self._client_sig = None
-            self._set_engine("off", "Motore spento")
+            self._set_engine("off", t("Motore spento"))
+        finally:
+            self._engine_lock.release()
+        return True
 
     def _set_engine(self, state: str, message: str) -> None:
         self.engine_state = state
@@ -297,6 +383,8 @@ class AppState(QObject):
 
     def shutdown(self) -> None:
         try:
-            self.stop_engine()
+            # niente attese infinite all'uscita: se il motore è occupato, llama-server viene comunque
+            # chiuso dall'hook atexit di app.llm.builtin
+            self.stop_engine(timeout=5)
         finally:
             self.memory.close()

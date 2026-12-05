@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.engine.translation_models import resolve_prompt_format
 from app.i18n import t
 from app.llm.base import LLMClient, LLMError
+from app.llm.prompt_format import resolve_prompt_format
 from app.llm.remote import CLOUD_PRESETS, AnthropicClient, OllamaClient, OpenAICompatClient
 from app.settings import EngineSettings, SecretStore
 

@@ -5,12 +5,19 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 import json
 import logging
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
-from app.paths import config_dir
+from app.paths import atomic_write_text, config_dir
 
 log = logging.getLogger(__name__)
+
+# settings.json è scritto dalla GUI e dal worker di traduzione (resolve_model_path):
+# un solo scrittore alla volta, e ogni scrittura è atomica (file temporaneo + os.replace).
+_WRITE_LOCK = threading.RLock()
 
 PROVIDERS = {
     "builtin": "Motore integrato (llama.cpp)",
@@ -73,6 +80,8 @@ class TranslationSettings:
     translate_title: bool = False  # traduce anche il titolo nei metadati (dc:title dell'OPF)
     translator_credit: bool = True  # «Traduzione in … a cura di ShioriShift by LainX84 mediante AI» + dc:contributor
     normalize_typography: bool = True  # virgolette, puntini, apostrofi e trattini uniformati allo stile dell'originale
+    spell_check: bool = True  # segnala nel report le parole che non esistono (elenco di parole della lingua)
+    review_flagged: bool = True  # revisione mirata con il modello solo sui segmenti con parole sospette
     max_retries: int = 2
 
 
@@ -85,6 +94,10 @@ class AppSettings:
     output_dir: str = ""
     debug: bool = False
     window_geometry: str = ""
+    check_updates: bool = True  # controlla le Release GitHub all'avvio (al massimo una volta al giorno)
+    include_prereleases: bool = False  # considera anche le versioni di anteprima (es. v1.2.0-beta.1)
+    skipped_version: str = ""  # versione che l'utente ha scelto di ignorare
+    last_update_check: float = 0.0  # timestamp dell'ultimo controllo riuscito
     engine: EngineSettings = field(default_factory=EngineSettings)
     translation: TranslationSettings = field(default_factory=TranslationSettings)
 
@@ -135,7 +148,10 @@ def _migrate_v1(data: dict[str, Any]) -> AppSettings:
         s.engine.openai_model = model
     elif model.lower().endswith(".gguf"):
         s.engine.model_path = model
-    s.engine.context_size = max(8192, int(llm.get("context_size", 8192) or 8192))
+    try:
+        s.engine.context_size = max(8192, int(llm.get("context_size", 8192) or 8192))
+    except (TypeError, ValueError):
+        s.engine.context_size = 8192
     s.translation.source_language = find_language(str(data.get("source_language", "English"))).code
     s.translation.target_language = find_language(str(data.get("target_language", "Italian"))).code
     s.translation.review_pass = False  # nella v1 peggiorava i risultati: disattivato
@@ -200,8 +216,12 @@ class SettingsManager:
             log.info("Migrazione impostazioni dalla versione 1.x")
             backup = self.path.with_name("settings.v1.backup.json")
             if not backup.exists():
-                backup.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-            settings = _migrate_v1(data)
+                atomic_write_text(backup, json.dumps(data, indent=2, ensure_ascii=False))
+            try:
+                settings = _migrate_v1(data)
+            except Exception as exc:  # file v1 con valori inattesi: meglio i predefiniti che un crash all'avvio
+                log.warning("Migrazione v1 non riuscita (%s): uso valori predefiniti", exc)
+                settings = AppSettings()
             self._convert(settings, from_portable)
             self.save(settings)
             return settings
@@ -215,32 +235,61 @@ class SettingsManager:
         for section, name in _PATH_FIELDS:
             obj = data[section] if section else data
             obj[name] = to_portable(obj[name], self.base_dir)
-        self.path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        with _WRITE_LOCK:
+            atomic_write_text(self.path, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 class SecretStore:
-    """Chiavi API salvate in config/secrets.json (escluso da git)."""
+    """Chiavi API salvate in config/secrets.json (escluso da git).
+
+    Se il file è illeggibile non viene mai riscritto sopra: lo si rinomina in ``secrets.json.bak``
+    (le altre chiavi restano recuperabili a mano) e ``warning`` contiene il messaggio da mostrare."""
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or (config_dir() / "secrets.json")
+        #: avviso per l'utente (es. file corrotto messo da parte); vuoto se tutto è a posto
+        self.warning = ""
+
+    def _load(self) -> dict[str, str] | None:
+        """Contenuto del file; ``{}`` se non esiste, ``None`` se esiste ma non è leggibile."""
+        if not self.path.exists():
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("non è un oggetto JSON")
+            return {str(k): str(v) for k, v in data.items()}
+        except (OSError, ValueError) as exc:
+            log.warning("secrets.json illeggibile: %s", exc)
+            return None
 
     def _read(self) -> dict[str, str]:
-        try:
-            return {str(k): str(v) for k, v in json.loads(self.path.read_text(encoding="utf-8")).items()}
-        except (OSError, json.JSONDecodeError, AttributeError):
-            return {}
+        return self._load() or {}
 
     def get(self, key: str) -> str:
-        import os
-
         env = os.environ.get(f"SHIORISHIFT_{key.upper()}_API_KEY")
         return env or self._read().get(key, "")
 
+    def _set_aside(self) -> None:
+        """Rinomina il file corrotto in .bak (senza sovrascrivere un .bak precedente)."""
+        backup = self.path.with_name(self.path.name + ".bak")
+        if backup.exists():
+            backup = self.path.with_name(f"{self.path.name}.{int(time.time())}.bak")
+        os.replace(self.path, backup)
+        from app.i18n import t
+
+        self.warning = t("Il file delle chiavi API era illeggibile: è stato rinominato in {name}. "
+                         "Reinserisci le chiavi che mancano.", name=backup.name)
+        log.warning("secrets.json illeggibile rinominato in %s", backup)
+
     def set(self, key: str, value: str) -> None:
-        data = self._read()
-        if value:
-            data[key] = value
-        else:
-            data.pop(key, None)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        with _WRITE_LOCK:
+            data = self._load()
+            if data is None:
+                self._set_aside()
+                data = {}
+            if value:
+                data[key] = value
+            else:
+                data.pop(key, None)
+            atomic_write_text(self.path, json.dumps(data, indent=2), mode=0o600)

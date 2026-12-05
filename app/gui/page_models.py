@@ -275,7 +275,7 @@ class ModelsPage(Page):
     def refresh_runtime(self) -> None:
         exe = installed_server(self.state.settings.engine.llama_server_path)
         if exe:
-            tag = installed_tag() or "personalizzato"
+            tag = installed_tag() or t("personalizzato")
             self.rt_status.setText(t("Installato: {tag}", tag=tag) + f"\n{exe}")
             self.rt_install.setText(t("Aggiorna llama.cpp"))
         else:
@@ -289,7 +289,8 @@ class ModelsPage(Page):
         if self.state.hardware is None:
             QMessageBox.information(self, t("Attendi"), t("Rilevamento hardware in corso, riprova tra un istante."))
             return
-        self.state.stop_engine()
+        if not self._engine_free():
+            return
         self._begin_download(t("Download di llama.cpp"))
         cancel = self._cancel
 
@@ -369,11 +370,25 @@ class ModelsPage(Page):
         self.refresh_local()
         self.banner.show_message(t("Modello selezionato: {name}. Verrà caricato all'avvio della traduzione.", name=path.name), "success")
 
+    def _engine_free(self) -> bool:
+        """Ferma il motore senza bloccare l'interfaccia; rifiuta durante una traduzione o un caricamento."""
+        if self.state.translating:
+            self.banner.show_message(t("Attendi la fine della traduzione: il motore è in uso."), "warning")
+            return False
+        if not self.state.stop_engine(timeout=0):
+            self.banner.show_message(t("Il motore è occupato (caricamento o misura in corso): riprova tra poco."), "warning")
+            return False
+        return True
+
     def delete_model(self, path: Path) -> None:
+        if self.state.translating:
+            self.banner.show_message(t("Attendi la fine della traduzione: il motore è in uso."), "warning")
+            return
         if QMessageBox.question(self, t("Elimina modello"), t("Eliminare definitivamente {name} dal disco?", name=path.name)) != QMessageBox.StandardButton.Yes:
             return
         if str(path) == self.state.settings.engine.model_path:
-            self.state.stop_engine()
+            if not self._engine_free():
+                return
             self.state.settings.engine.model_path = ""
             self.state.save_settings()
         import re

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
+import re
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,17 +49,50 @@ LANGUAGES: list[Language] = [
 
 _BY_CODE = {lang.code.lower(): lang for lang in LANGUAGES}
 _BY_NAME = {lang.english.lower(): lang for lang in LANGUAGES} | {lang.label.lower(): lang for lang in LANGUAGES}
+# Codici e nomi alternativi (BCP 47, metadati EPUB, abitudini): tutti verso lingue della tabella.
+# Le varianti senza una voce propria finiscono sulla più vicina presente: zh-SG → cinese
+# semplificato, zh-MO → tradizionale, pt-PT → portoghese europeo, nb/nn → norvegese.
+_ALIASES = {
+    "jp": "ja", "jpn": "ja", "japanese": "ja",
+    "zh-cn": "zh", "zh-sg": "zh", "zh-hans": "zh", "zh-hans-cn": "zh", "chinese": "zh", "chinese simplified": "zh",
+    "zh-tw": "zh-Hant", "zh-hk": "zh-Hant", "zh-mo": "zh-Hant", "zh-hant": "zh-Hant", "zh-hant-tw": "zh-Hant",
+    "zh-hant-hk": "zh-Hant", "chinese traditional": "zh-Hant", "traditional chinese": "zh-Hant",
+    "pt-br": "pt-BR", "brazilian": "pt-BR", "pt-pt": "pt", "nb": "no", "nn": "no", "iw": "he", "in": "id",
+    "kr": "ko", "eng": "en", "ita": "it", "kor": "ko", "zho": "zh", "chi": "zh",
+}
 
 
 def find_language(value: str) -> Language:
-    """Accetta codice ISO, nome inglese o italiano. Le lingue sconosciute vengono create al volo."""
-    key = (value or "").strip().lower()
+    """Accetta codice ISO/BCP 47 («ja», «zh_TW», «pt-BR», «jp»), nome inglese o italiano.
+
+    Le lingue che non sono in tabella non vengono inventate: si usa il codice principale, se è
+    noto, altrimenti l'inglese (con un avviso nel log)."""
+    raw = (value or "").strip()
+    key = re.sub(r"\s+", " ", raw.lower().replace("_", "-"))
+    key = key.replace("(", "").replace(")", "").strip()
+    alias = _ALIASES.get(key)
+    if alias:
+        return _BY_CODE[alias.lower()]
     if key in _BY_CODE:
         return _BY_CODE[key]
     if key in _BY_NAME:
         return _BY_NAME[key]
-    short = key.split("-")[0].split("_")[0]
+    for name, lang in _BY_NAME.items():  # «Chinese (Simplified)» senza parentesi
+        if name.replace("(", "").replace(")", "") == key:
+            return lang
+    parts = key.split("-")
+    if len(parts) > 1:
+        # «zh-hant-xx», «pt-br-xx»: prima la coppia lingua-scrittura/paese, poi la lingua
+        pair = "-".join(parts[:2])
+        if pair in _ALIASES:
+            return _BY_CODE[_ALIASES[pair].lower()]
+        if pair in _BY_CODE:
+            return _BY_CODE[pair]
+    short = parts[0]
+    if short in _ALIASES:
+        return _BY_CODE[_ALIASES[short].lower()]
     if short in _BY_CODE:
         return _BY_CODE[short]
-    clean = (value or "").strip() or "English"
-    return Language(clean[:2].lower(), clean, clean)
+    if raw:
+        log.warning("Lingua sconosciuta %r: uso l'inglese", raw)
+    return _BY_CODE["en"]

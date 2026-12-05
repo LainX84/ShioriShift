@@ -87,6 +87,21 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - name: Versione = tag
+        # la verifica aggiornamenti confronta __version__ con il tag della release: devono coincidere
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, re, sys
+          tag = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          app = re.search(r'__version__\s*=\s*"([^"]+)"', open("app/__init__.py", encoding="utf-8").read()).group(1)
+          proj = re.search(r'^version\s*=\s*"([^"]+)"', open("pyproject.toml", encoding="utf-8").read(), re.M).group(1)
+          if tag != app or tag != proj:
+              sys.exit(f"Tag v{tag} diverso da app/__init__.py ({app}) o pyproject.toml ({proj}): aggiorna la versione prima del tag.")
+          print("Versione", tag, "OK")
+          PY
+
       - name: Dipendenze
         shell: bash
         run: |

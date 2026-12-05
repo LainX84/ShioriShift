@@ -167,11 +167,12 @@ def find_catalog_model(key_or_filename: str) -> CatalogModel | None:
             return model
     # riconoscimento dal nome file scaricato
     best = None
+    best_len = 0
     for model in CATALOG:
         stem = model.repos[0].split("/")[1].lower().replace("-gguf", "")
-        if stem in low.replace("google_", ""):
-            if best is None or len(stem) > len(best.repos[0]):
-                best = model
+        # vince il nome più lungo (e quindi più specifico) contenuto nel nome del file
+        if stem in low.replace("google_", "") and len(stem) > best_len:
+            best, best_len = model, len(stem)
     return best
 
 

@@ -218,6 +218,7 @@ def main() -> int:
         state.settings.ui_language = lang
         state.settings.theme = "dark"
         state.hardware = hw
+        state.auto_update_checked = True  # nessuna verifica aggiornamenti durante gli screenshot
         client = DemoClient()
         state.get_client = lambda status=None, c=client: c  # type: ignore[method-assign]
         app.setStyleSheet(stylesheet("dark"))

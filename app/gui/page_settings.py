@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 import logging
 
 from PySide6.QtCore import QUrl, Signal
@@ -116,7 +117,7 @@ class SettingsPage(Page):
         self.hf_token = QLineEdit(state.secrets.get("huggingface"))
         self.hf_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.hf_token.setPlaceholderText(t("Solo per modelli con licenza da accettare (facoltativo)"))
-        self.hf_token.editingFinished.connect(lambda: state.secrets.set("huggingface", self.hf_token.text().strip()))
+        self.hf_token.editingFinished.connect(self._save_hf_token)
         f.addRow(t("Token Hugging Face"), self.hf_token)
         paths.add_layout(f)
         self.add(paths)
@@ -144,9 +145,36 @@ class SettingsPage(Page):
                           "ShioriShift non rimuove né aggira alcuna protezione. Le traduzioni sono per uso personale; "
                           "i diritti sulle opere restano ai rispettivi autori, editori e titolari."), "faint", wrap=True))
         self.add(about)
+
+        upd = Card(t("Aggiornamenti"), t("Controlla le nuove versioni pubblicate su GitHub. Viene inviata solo la richiesta, "
+                                         "nessun dato personale; il download resta a te, dal browser."))
+        self.auto_updates = QCheckBox(t("Controlla automaticamente all'avvio (al massimo una volta al giorno)"))
+        self.auto_updates.setChecked(s.check_updates)
+        self.auto_updates.toggled.connect(lambda v: self._set_app("check_updates", v))
+        upd.add(self.auto_updates)
+        self.prereleases = QCheckBox(t("Includi le versioni di anteprima (beta)"))
+        self.prereleases.setChecked(s.include_prereleases)
+        self.prereleases.toggled.connect(lambda v: self._set_app("include_prereleases", v))
+        upd.add(self.prereleases)
+        row = QHBoxLayout()
+        self.check_button = button(t("Verifica aggiornamenti"), None, self._check_updates)
+        row.addWidget(self.check_button)
+        self.update_status = label(self._last_check_text(), "muted", wrap=True)
+        row.addWidget(self.update_status, 1)
+        upd.add_layout(row)
+        self.add(upd)
+        self._manual_check = False
+        state.update_checked.connect(self._update_checked)
+
         self.banner = Banner()
         self.add(self.banner)
         self.finish()
+
+    def _save_hf_token(self) -> None:
+        self.state.secrets.set("huggingface", self.hf_token.text().strip())
+        if self.state.secrets.warning:  # secrets.json era illeggibile ed è stato messo da parte
+            self.banner.show_message(self.state.secrets.warning, "warning")
+            self.state.secrets.warning = ""
 
     def _dspin(self, value: float, lo: float, hi: float, step: float, field: str) -> QDoubleSpinBox:
         sp = QDoubleSpinBox()
@@ -165,6 +193,41 @@ class SettingsPage(Page):
     def _set_e(self, field: str, value: object) -> None:
         setattr(self.state.settings.engine, field, value)
         self.state.save_settings()
+
+    def _set_app(self, field: str, value: object) -> None:
+        setattr(self.state.settings, field, value)
+        self.state.settings_manager.save(self.state.settings)
+
+    def _last_check_text(self) -> str:
+        ts = self.state.settings.last_update_check
+        if ts <= 0:
+            return t("Nessuna verifica effettuata.")
+        when = datetime.fromtimestamp(ts).strftime("%d/%m/%Y %H:%M")
+        return t("Ultima verifica: {when}", when=when)
+
+    def _check_updates(self) -> None:
+        if self.state.check_updates(manual=True):
+            self._manual_check = True
+        self.check_button.setEnabled(False)
+        self.update_status.setText(t("Verifica in corso…"))
+
+    def _update_checked(self, result, error: str) -> None:  # noqa: ANN001
+        manual = self._manual_check
+        self._manual_check = False
+        self.check_button.setEnabled(True)
+        if error:
+            self.update_status.setText(t("Verifica non riuscita: {error}", error=error))
+            return
+        if result.latest is None:
+            self.update_status.setText(t("Nessuna versione pubblicata su GitHub."))
+        elif result.update_available:
+            self.update_status.setText(t("Disponibile la versione {version}.", version=result.latest.version))
+            if manual:
+                from app.gui.update_dialog import UpdateDialog
+
+                UpdateDialog(self.state, result.latest, self).exec()
+        else:
+            self.update_status.setText(t("Stai usando l'ultima versione ({version}).", version=result.current))
 
     def _theme(self, theme: str) -> None:
         self.state.settings.theme = theme

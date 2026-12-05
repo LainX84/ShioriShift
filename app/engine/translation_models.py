@@ -6,11 +6,21 @@ formato di prompt: un unico messaggio utente con lingue e testo, senza ruolo di 
 Usare il loro formato originale dà risultati migliori, al prezzo di:
 * un segmento per richiesta (niente lotti numerati);
 * niente glossario, contesto della storia, istruzioni personali né revisione.
+
+Tag di formattazione: il segmentatore toglie già dal testo i tag che avvolgono l'intero blocco
+(``Segment.wrap``, es. ``<p><em>…</em></p>``), quindi per i segmenti che hanno solo tag di wrap
+``seg.source`` coincide con ``seg.plain`` e al modello arriva testo semplice. I tag interni
+(``<t1>…</t1>``, ``<x2/>``) invece restano: toglierli farebbe perdere corsivi, note e a capo, e la
+validazione scarterebbe la traduzione; TranslateGemma di solito li conserva.
 """
 
 from __future__ import annotations
 
 from app.engine.languages import Language
+# spostate in app.llm (la factory dei client non deve dipendere da app.engine): re-export compatibile
+from app.llm.prompt_format import detect_prompt_format, resolve_prompt_format
+
+__all__ = ["PROMPT_FORMATS", "detect_prompt_format", "resolve_prompt_format", "translategemma_prompt"]
 
 PROMPT_FORMATS = {
     "auto": "Automatico (dal nome del modello)",
@@ -20,21 +30,6 @@ PROMPT_FORMATS = {
 
 # Codici attesi da TranslateGemma quando differiscono da quelli di ShioriShift.
 _TG_CODES = {"zh": "zh-Hans"}
-
-
-def detect_prompt_format(model_name: str) -> str:
-    """Formato di prompt adatto al modello, riconosciuto dal nome (file GGUF o nome sul server)."""
-    low = model_name.lower().replace("_", "-").replace(" ", "-")
-    if "translategemma" in low or "translate-gemma" in low:
-        return "translategemma"
-    from app.models.catalog import find_catalog_model
-
-    model = find_catalog_model(model_name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]) if model_name else None
-    return model.prompt_format if model is not None else "chat"
-
-
-def resolve_prompt_format(setting: str, model_name: str) -> str:
-    return setting if setting in ("chat", "translategemma") else detect_prompt_format(model_name)
 
 
 def _tg_name(lang: Language) -> str:

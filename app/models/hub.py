@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import hashlib
 import logging
 from pathlib import Path
 import re
@@ -31,6 +32,7 @@ class HubError(Exception):
 class RemoteFile:
     path: str
     size: int
+    sha256: str = ""  # lfs.oid dall'API (quando disponibile): verifica dell'integrità a fine download
 
 
 @dataclass(slots=True)
@@ -79,8 +81,10 @@ class HuggingFaceHub:
         for entry in resp.json():
             path = entry.get("path", "")
             if entry.get("type") == "file" and path.lower().endswith(".gguf"):
-                size = int((entry.get("lfs") or {}).get("size") or entry.get("size") or 0)
-                files.append(RemoteFile(path, size))
+                lfs = entry.get("lfs") or {}
+                size = int(lfs.get("size") or entry.get("size") or 0)
+                oid = str(lfs.get("oid") or lfs.get("sha256") or "").lower()
+                files.append(RemoteFile(path, size, oid if re.fullmatch(r"[0-9a-f]{64}", oid) else ""))
         return files
 
     @staticmethod
@@ -152,25 +156,55 @@ class HuggingFaceHub:
     ) -> None:
         url = f"{self.endpoint}/{repo}/resolve/main/{quote(f.path)}?download=true"
         part = dest.with_suffix(dest.suffix + ".part")
+        # ETag del file remoto con cui è iniziato il .part: con If-Range il server riprende solo se
+        # il file non è cambiato, altrimenti rimanda il file intero (e il .part si riscrive da capo).
+        etag_file = part.with_name(part.name + ".etag")
         attempts = 0
+        restarts = 0
+        from_zero = 0  # ripartenze da capo perché il server ha ignorato Range/If-Range
         while True:
             have = part.stat().st_size if part.exists() else 0
+            if have and f.size and have > f.size:
+                log.warning("%s più grande del file remoto (%s > %s): riparto da zero", part.name, have, f.size)
+                self._discard(part, etag_file)
+                have = 0
             headers = self._headers()
             if have:
                 headers["Range"] = f"bytes={have}-"
+                etag = etag_file.read_text(encoding="utf-8").strip() if etag_file.exists() else ""
+                if etag:
+                    headers["If-Range"] = etag
+            got = 0
             try:
                 with self._session.get(url, headers=headers, stream=True, timeout=(20, 60), allow_redirects=True) as resp:
-                    if resp.status_code == 416:  # già completo
-                        break
+                    if resp.status_code == 416:
+                        remote = self._range_total(resp.headers.get("Content-Range", ""))
+                        if have and (have == f.size or (not f.size and remote == have)):
+                            break  # già completo
+                        # .part non coerente con il file remoto (cambiato o scritto due volte): da capo
+                        restarts += 1
+                        if restarts > 2:
+                            raise HubError(t("Dimensione inattesa per {name}: file incompleto, riprova il download.", name=dest.name))
+                        self._discard(part, etag_file)
+                        continue
                     if resp.status_code in (401, 403):
                         raise HubError(t("Download negato: accetta la licenza del modello su huggingface.co e imposta un token HF."))
                     resp.raise_for_status()
                     if have and resp.status_code != 206:
-                        have = 0  # il server non supporta la ripresa
+                        have = 0  # il server non supporta la ripresa o il file è cambiato
+                        from_zero += 1
+                        if from_zero > 5:  # connessione che cade sempre e nessuna ripresa: non finirebbe mai
+                            raise HubError(t("Il server non permette di riprendere il download di {name}: riprova più tardi.",
+                                             name=dest.name))
+                    if not have:
+                        etag = resp.headers.get("ETag", "")
+                        if etag and not etag.startswith("W/"):
+                            etag_file.write_text(etag, encoding="utf-8")
+                        else:
+                            etag_file.unlink(missing_ok=True)
                     mode = "ab" if have else "wb"
                     last_emit = 0.0
                     started = time.monotonic()
-                    got = 0
                     with open(part, mode) as fh:
                         for chunk in resp.iter_content(chunk_size=1 << 20):
                             if cancel is not None and cancel.is_set():
@@ -186,16 +220,54 @@ class HuggingFaceHub:
                                 last_emit = now
                 break
             except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
-                attempts += 1
+                # il contatore riparte quando il download avanza: solo le interruzioni a vuoto lo esauriscono
+                attempts = 1 if got > 0 else attempts + 1
                 if attempts > 8:
                     raise HubError(t("Download interrotto troppe volte: {exc}", exc=exc)) from exc
                 log.warning("Download interrotto (%s), ripresa tra 3s...", exc)
-                time.sleep(3)
+                if cancel is not None:
+                    if cancel.wait(3):
+                        raise HubError(t("Download annullato")) from exc
+                else:
+                    time.sleep(3)
             except requests.HTTPError as exc:
                 raise HubError(t("Errore download {path}: {exc}", path=f.path, exc=exc)) from exc
-        if f.size and part.stat().st_size != f.size:
+        size = part.stat().st_size
+        if f.size and size != f.size:
+            if size > f.size:
+                self._discard(part, etag_file)
             raise HubError(t("Dimensione inattesa per {name}: file incompleto, riprova il download.", name=dest.name))
+        if f.sha256:
+            if progress:
+                progress(offset + size, total, t("Verifica dell'integrità di {name}…", name=dest.name))
+            digest = file_sha256(part, cancel)
+            if digest != f.sha256:
+                self._discard(part, etag_file)
+                raise HubError(t("Il file {name} scaricato è danneggiato (impronta SHA-256 diversa): riprova il download.",
+                                 name=dest.name))
         part.replace(dest)
+        etag_file.unlink(missing_ok=True)
+
+    @staticmethod
+    def _discard(part: Path, etag_file: Path) -> None:
+        part.unlink(missing_ok=True)
+        etag_file.unlink(missing_ok=True)
+
+    @staticmethod
+    def _range_total(content_range: str) -> int:
+        """Dimensione totale da «bytes */1234» (risposta 416); 0 se assente."""
+        m = re.search(r"/(\d+)\s*$", content_range or "")
+        return int(m.group(1)) if m else 0
+
+
+def file_sha256(path: Path, cancel: threading.Event | None = None) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(8 << 20):
+            if cancel is not None and cancel.is_set():
+                raise HubError(t("Download annullato"))
+            h.update(chunk)
+    return h.hexdigest()
 
 
 # ------------------------------------------------------------ local models

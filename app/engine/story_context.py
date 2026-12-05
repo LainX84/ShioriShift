@@ -9,11 +9,25 @@ from pathlib import Path
 import re
 from typing import Any
 
-from app.llm.base import GenParams, LLMClient
+from app.engine.glossary import CJK_RE, is_ambiguous_occurrence, term_pattern
+from app.llm.base import GenParams, LLMClient, LLMTruncated
 
 log = logging.getLogger(__name__)
 
 GENDERS = {"male": "M", "female": "F", "unknown": "?", "m": "M", "f": "F", "maschio": "M", "femmina": "F"}
+# Valori di genere accettati (analisi del modello, file scritti a mano, wiki) → valore canonico
+GENDER_MAP = {
+    "male": "male", "m": "male", "man": "male", "boy": "male", "masculine": "male", "maschio": "male",
+    "maschile": "male", "uomo": "male", "ragazzo": "male", "maschi": "male",
+    "female": "female", "f": "female", "woman": "female", "girl": "female", "feminine": "female",
+    "femmina": "female", "femminile": "female", "donna": "female", "ragazza": "female", "femmine": "female",
+}
+
+
+def normalize_gender(value: Any) -> str:
+    """"F", "Female", "femmina"… → "female"; valori sconosciuti → "unknown"."""
+    return GENDER_MAP.get(str(value or "").strip().strip(".").lower(), "unknown")
+
 _STOPWORDS = {"von", "van", "de", "di", "il", "la", "le", "el", "count", "lord", "lady", "sir", "king", "queen", "prince",
               "princess", "duke", "the", "of", "mr", "mrs", "miss", "dr", "san", "saint"}
 
@@ -54,12 +68,10 @@ class StoryContext:
                 raw = {"name": raw}
             if not isinstance(raw, dict) or not str(raw.get("name", "")).strip():
                 continue
-            gender = str(raw.get("gender", "unknown")).strip().lower()
-            gender = {"m": "male", "f": "female", "maschio": "male", "femmina": "female"}.get(gender, gender)
             chars.append(
                 Character(
                     name=str(raw["name"]).strip(),
-                    gender=gender if gender in ("male", "female") else "unknown",
+                    gender=normalize_gender(raw.get("gender")),
                     aliases=[str(a).strip() for a in raw.get("aliases", []) or [] if str(a).strip()],
                     note=str(raw.get("note", "")),
                     source=str(raw.get("source", "")),
@@ -78,7 +90,7 @@ class StoryContext:
         return cls(
             title=str(data.get("title", "")),
             narrator=str(data.get("narrator", "") if data.get("narrator") not in (None, "unknown") else ""),
-            narrator_gender=str(data.get("narrator_gender", "unknown")).lower(),
+            narrator_gender=normalize_gender(data.get("narrator_gender")),
             point_of_view=pov if pov in ("first_person", "third_person", "mixed") else "unknown",
             characters=list(unique.values()),
             terms=terms,
@@ -109,31 +121,35 @@ class StoryContext:
         return not (self.narrator or self.characters or self.style_notes or self.point_of_view != "unknown")
 
     # ---------------------------------------------------------------- prompt
-    def _name_index(self) -> dict[str, Character]:
-        """Mappa nome/alias/nome proprio → personaggio, escludendo token ambigui."""
-        index: dict[str, Character] = {}
+    def _name_index(self) -> dict[str, tuple[str, Character]]:
+        """Mappa nome/alias/nome proprio (casefold) → (grafia originale, personaggio), senza token ambigui."""
+        index: dict[str, tuple[str, Character]] = {}
         ambiguous: set[str] = set()
         for c in self.characters:
             keys = {c.name, *c.aliases}
-            for part in re.split(r"[\s·]+", c.name):
-                if len(part) > 2 and part.lower() not in _STOPWORDS:
+            for part in re.split(r"[\s·・]+", c.name):
+                if (len(part) > 2 or CJK_RE.search(part) and len(part) >= 2) and part.lower() not in _STOPWORDS:
                     keys.add(part)
             for k in keys:
+                k = k.strip()
+                if not k:
+                    continue
                 kf = k.casefold()
-                if kf in index and index[kf] is not c and index[kf].gender != c.gender:
+                if kf in index and index[kf][1] is not c and index[kf][1].gender != c.gender:
                     ambiguous.add(kf)
-                index.setdefault(kf, c)
+                index.setdefault(kf, (k, c))
         for k in ambiguous:
             index.pop(k, None)
         return index
 
     def characters_in(self, text: str) -> list[Character]:
-        index = self._name_index()
+        """Personaggi nominati nel testo: stesse regole del glossario (CJK come sottostringa,
+        iniziale maiuscola obbligatoria, onorifici col trattino, «Will»/«Rose» a inizio frase ignorati)."""
         found: list[Character] = []
-        for key, char in index.items():
+        for key, char in self._name_index().values():
             if char in found:
                 continue
-            if re.search(rf"(?<!\w){re.escape(key)}(?!\w)", text, re.IGNORECASE):
+            if any(not is_ambiguous_occurrence(key, text, m) for m in term_pattern(key).finditer(text)):
                 found.append(char)
         return found
 
@@ -141,12 +157,13 @@ class StoryContext:
         lines: list[str] = []
         if self.title:
             lines.append(f"Book: {self.title}")
-        if self.point_of_view == "first_person" and self.narrator:
-            g = self.narrator_gender
+        if self.point_of_view == "first_person":
+            g = normalize_gender(self.narrator_gender)
             agreement = ""
             if g in ("male", "female"):
                 agreement = f" The narrator is {g}: every first-person form (\"I\") must use {'masculine' if g == 'male' else 'feminine'} grammatical agreement in {target_language}."
-            lines.append(f"Narration: first person, narrated by {self.narrator}.{agreement}")
+            by = f", narrated by {self.narrator}" if self.narrator else ""
+            lines.append(f"Narration: first person{by}.{agreement}")
         elif self.point_of_view == "third_person":
             lines.append("Narration: third person.")
         chars = self.characters_in(text)
@@ -154,10 +171,14 @@ class StoryContext:
             parts = []
             for c in chars[:20]:
                 aka = f" (also: {', '.join(c.aliases)})" if c.aliases else ""
-                gender = {"male": "male", "female": "female"}.get(c.gender, "gender unknown")
+                gender = {"male": "male", "female": "female"}.get(normalize_gender(c.gender), "gender unknown")
                 note = f" – {c.note}" if c.note else ""
                 parts.append(f"- {c.name}{aka}: {gender}{note}")
-            lines.append("Characters in this passage (keep names unchanged, use correct gender agreement):")
+            if CJK_RE.search(text):
+                lines.append("Characters in this passage (write names as listed here; names in Japanese script "
+                             "are romanized with Hepburn; use correct gender agreement):")
+            else:
+                lines.append("Characters in this passage (keep names unchanged, use correct gender agreement):")
             lines.extend(parts)
         if self.style_notes:
             lines.append(f"Style notes: {self.style_notes}")
@@ -196,6 +217,44 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _extract_truncated_json(text: str) -> dict[str, Any] | None:
+    """JSON tagliato a metà: si torna all'ultimo elemento completo e si chiudono le parentesi aperte."""
+    text = re.sub(r"^```(?:json)?", "", text.strip()).strip()
+    start = text.find("{")
+    if start == -1:
+        return None
+    text = text[start:]
+    # possibili punti di taglio: dopo ogni chiusura di valore («}», «]», «"», cifra) seguita da virgola
+    cuts = [m.start() for m in re.finditer(r'(?<=["}\]\d])\s*,', text)]
+    for cut in reversed(cuts[-40:]):
+        chunk = text[:cut]
+        stack: list[str] = []
+        in_str = esc = False
+        for ch in chunk:
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch in "{[":
+                stack.append("}" if ch == "{" else "]")
+            elif ch in "}]" and stack:
+                stack.pop()
+        if in_str:
+            continue
+        try:
+            data = json.loads(chunk + "".join(reversed(stack)))
+        except json.JSONDecodeError:
+            continue
+        return data if isinstance(data, dict) else None
+    return None
+
+
 REFERENCE_RULES = """
 You also receive REFERENCE information gathered online (fan wikis, anime/manga databases). Use it to:
 - spell character names and aliases exactly as the reference does and to fill in genders the excerpt leaves unclear;
@@ -217,8 +276,13 @@ def analyze_story(client: LLMClient, title: str, sample_text: str, target_langua
         {"role": "system", "content": prompt},
         {"role": "user", "content": user},
     ]
-    raw = client.chat(messages, GenParams(temperature=0.1, max_tokens=2500))
-    data = _extract_json(raw)
+    try:
+        raw = client.chat(messages, GenParams(temperature=0.1, max_tokens=2500))
+    except LLMTruncated as exc:
+        # risposta tagliata dal limite di token: si prova a recuperare il JSON parziale
+        log.warning("Analisi storia: risposta troncata, provo a usare la parte ricevuta")
+        raw = exc.partial
+    data = _extract_json(raw) or _extract_truncated_json(raw)
     if data is None:
         log.warning("Analisi storia: risposta non JSON, uso euristica")
         return heuristic_context(title, sample_text)
@@ -227,7 +291,12 @@ def analyze_story(client: LLMClient, title: str, sample_text: str, target_langua
     return ctx
 
 
+# pronomi di prima persona giapponesi (私/僕/俺/あたし/わたし/ぼく/おれ) e di terza (彼/彼女)
+_JA_FIRST = re.compile(r"私|僕|俺|あたし|わたし|ぼく|おれ")
+_JA_THIRD = re.compile(r"彼女?")
+
+
 def heuristic_context(title: str, text: str) -> StoryContext:
-    first = len(re.findall(r"\b(I|me|my|mine|myself)\b", text))
-    third = len(re.findall(r"\b(he|she|his|her|him)\b", text, re.IGNORECASE))
+    first = len(re.findall(r"\b(I|me|my|mine|myself)\b", text)) + len(_JA_FIRST.findall(text))
+    third = len(re.findall(r"\b(he|she|his|her|him)\b", text, re.IGNORECASE)) + len(_JA_THIRD.findall(text))
     return StoryContext(title=title, point_of_view="first_person" if first > third else "third_person")

@@ -5,7 +5,7 @@ from app.engine.corrections import Report, apply_corrections, check_correction, 
 from app.engine.memory import TranslationMemory
 from app.engine.translator import TranslationJob
 from app.epub.book import EpubBook
-from app.llm.base import LLMClient, LLMError
+from app.llm.base import LLMClient
 from app.settings import TranslationSettings
 from app.tests.test_engine import make_epub
 
@@ -17,7 +17,8 @@ class BrokenClient(LLMClient):
 
     def chat(self, messages, params, cancel=None, on_token=None) -> str:
         BrokenClient.calls += 1
-        raise LLMError("modello rotto")
+        # risposta inutilizzabile (non un'eccezione: 5 errori identici di fila fermerebbero il libro)
+        return ""
 
 
 def _translate(tmp_path: Path, mem: TranslationMemory, paragraphs: int = 3):

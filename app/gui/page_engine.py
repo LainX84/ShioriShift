@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from app.gui.state import AppState
 from app.i18n import t
 from app.gui.widgets import Banner, Card, Page, button, label, run_task
-from app.llm.base import GenParams
+from app.llm.base import GenParams, LLMTruncated
 from app.llm.factory import create_client
 from app.llm.remote import CLOUD_PRESETS
 from app.models.hub import scan_local_models
@@ -209,7 +209,7 @@ class EnginePage(Page):
             key = QLineEdit(self.state.secrets.get("openai_compat"))
             key.setEchoMode(QLineEdit.EchoMode.Password)
             key.setPlaceholderText("facoltativa")
-            key.editingFinished.connect(lambda: self.state.secrets.set("openai_compat", key.text().strip()))
+            key.editingFinished.connect(lambda: self._save_key("openai_compat", key.text().strip()))
             form.addRow(t("Chiave API"), key)
         ctx = QComboBox()
         for n in (4096, 8192, 16384, 32768, 65536):
@@ -233,7 +233,7 @@ class EnginePage(Page):
         form.addRow(t("Servizio"), self.preset)
         self.cloud_key = QLineEdit()
         self.cloud_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.cloud_key.editingFinished.connect(lambda: self.state.secrets.set(self.preset.currentData(), self.cloud_key.text().strip()))
+        self.cloud_key.editingFinished.connect(lambda: self._save_key(self.preset.currentData(), self.cloud_key.text().strip()))
         form.addRow(t("Chiave API"), self.cloud_key)
         row = QHBoxLayout()
         self.cloud_model = QComboBox()
@@ -326,8 +326,18 @@ class EnginePage(Page):
             text += " — " + t("un segmento alla volta; glossario, contesto della storia, istruzioni personali e revisione non vengono usati.")
         self.fmt_info.setText(text)
 
+    def _save_key(self, name: str, value: str) -> None:
+        """Salva una chiave API; avvisa se secrets.json era illeggibile ed è stato messo da parte."""
+        self.state.secrets.set(name, value)
+        if self.state.secrets.warning:
+            self.banner.show_message(self.state.secrets.warning, "warning")
+            self.state.secrets.warning = ""
+
     def stop_engine(self) -> None:
-        run_task(self.state.stop_engine)
+        if self.state.translating:
+            self.banner.show_message(t("Attendi la fine della traduzione: il motore è in uso."), "warning")
+            return
+        run_task(self.state.stop_engine)  # in un thread: un caricamento in corso non blocca l'interfaccia
 
     def run_benchmark(self) -> None:
         if self.state.translating:
@@ -377,7 +387,10 @@ class EnginePage(Page):
                     {"role": "user", "content": sample},
                 ]
             start = time.monotonic()
-            out = client.chat(messages, GenParams(temperature=0.2, max_tokens=200))
+            try:
+                out = client.chat(messages, GenParams(temperature=0.2, max_tokens=200))
+            except LLMTruncated as exc:  # prova breve: il limite di 200 token è voluto
+                out = exc.partial
             return out, time.monotonic() - start, estimate_tokens(out)
 
         def done(res: object) -> None:

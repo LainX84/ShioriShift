@@ -5,9 +5,26 @@
 <a id="english"></a>
 ## 🇬🇧 English
 
-### Unreleased
+### 1.1.0 — 2026-12-05
 
 **Added**
+- **Spell check** (option, on by default): at the end of the book every word of the translation is looked up in a
+  word list of the target language (`app/resources/wordlists/<lang>.txt.gz`, from wordfreq, CC BY-SA 4.0); for
+  Italian, clitics and regular endings are recognized so rare conjugations are not flagged. Proper names, words that
+  also appear in the original, glossary/story terms and words repeated throughout the book are ignored. Invented words
+  (*allanammo*, *rincorriromi*, *concozionato*) are listed in the report as "possibly non-existent words".
+- **Targeted review** (option, on by default): only the flagged paragraphs are sent back to the model with the source
+  and the suspicious words; the correction is kept only if it removes them and still follows the glossary. Much
+  faster than the full second pass.
+- **Side-by-side review** (*Side-by-side review…* button, also offered at the end of a translation): original and
+  translation paragraph by paragraph in a self-contained HTML page (filters, search, highlighted words) plus a CSV.
+  Checks: untranslated text, unusual length, different numbers, unbalanced quotes, straight apostrophes/quotes,
+  source-language words, untranslated titles (e.g. *Miss*), non-existent words, glossary not followed. Works on any
+  pair of EPUBs, including books translated with earlier versions.
+- Italian prompt: rules for titles and honorifics (*Duke → Duca*, *Count → Conte*, *Baron → Barone*; *Lord Lang*
+  stays; *my lord* → *mio signore*; *Miss* → *signorina*).
+- Review prompt (second pass): Italian checklist of false friends and calques (*grudge* = *rancore*, *actually*,
+  *eventually*, *realize*…), invented words and agreement; it now also receives the glossary and the custom instructions.
 - Optional online series lookup in *Story context*: AniList (characters, genders, aliases, synopsis without
   spoilers), Wikipedia (summary and official title in the target language) and the series' Fandom wiki (guessed
   automatically or entered by hand: infobox genders/aliases, world-specific terms). Only characters and terms that
@@ -30,14 +47,89 @@
 - **Translation credit** (option, on by default): a line such as *“Traduzione in italiano a cura di ShioriShift by
   LainX84 mediante AI”* is added right after the original translator's line on the copyright page (same style), and a
   `dc:contributor` with MARC role `trl` is added to the OPF. The original credit is left unchanged.
+- **Update check**: at startup (at most once a day, can be turned off in *Settings → Updates*) ShioriShift asks the
+  GitHub Releases of the project whether a newer version exists; if so, a button in the sidebar opens the release
+  notes with links to the release page and to the package for your system (Windows, Linux, macOS Intel/Apple
+  Silicon). Manual *Check for updates* button, optional preview (beta) versions, *Skip this version*. Nothing is
+  downloaded or installed automatically and no personal data is sent.
+- CI: building a release fails if the tag (e.g. `v1.1.0`) does not match `__version__` in `app/__init__.py` and
+  `pyproject.toml`, so the update check always compares the right numbers.
+
+**Changed**
+- Python 3.11.4 or later is required (safe extraction of the llama.cpp archives).
+- After the update a few segments are translated again instead of being taken from the translation memory: those whose
+  text sent to the model changed (ruby, punctuation-only spans, names such as *Will*). The rest of the memory is reused.
+- Glossary: names that are also common words (*Will*, *Rose*, *Hope*…) must be capitalized in the text to match; all
+  other terms still ignore case.
+- An unknown language code now falls back to English instead of creating a made-up language.
+- Ruby (furigana) is removed in the translation; the base text is translated.
 
 **Fixed**
+- Glossary check: the words of a term must be in sequence (at most two short linking words in between), so
+  *Accademia Aristocratica Reale* no longer counts as *Accademia Reale*.
+- Typography: apostrophes at the end of a word (*un po'*) are now made curly too, unless the text uses straight
+  single quotation marks.
 - Volume numbers in file names with underscores (`Magirevo_v01_Eng`) were not recognized, so the series key
   included the volume.
 - A story context saved for another volume with the same file name (e.g. Vol. 9) is no longer loaded for Vol. 1:
   narrator, point of view and summary could be wrong.
 - Fandom infobox: an empty field (`| alias =`) took the next line as its value (`| race = Vampire` ended up among
   the aliases).
+
+- **EPUB reading and writing**
+  - Chapters not encoded in UTF-8 (Shift_JIS, latin-1, UTF-16) are decoded correctly and written as UTF-8. Before, their text could disappear or come out garbled.
+  - Malformed XHTML (bare `&` or `<`, unclosed `<br>`) is repaired instead of silently losing text, and every repair is listed in the report.
+  - Zip entry names that are not flagged as UTF-8 are read correctly.
+  - Duplicate zip entries are skipped. Unchanged entries keep their original compression and bytes.
+  - Spine entries with no file are reported.
+  - If saving fails, no `.tmp` file is left behind.
+- **Ruby (furigana)**: the base text now reaches the model and is translated. The readings are dropped in the translation.
+- **Language**: the target language is also set on inner elements and on documents without text. The OPF keeps a single `dc:language`, and `dcterms:modified` is updated. XHTML 1.1 files no longer get an invalid `lang` attribute.
+- **Round-trip fidelity**: local namespace prefixes, spaces inside a tag wrapping a whole paragraph, and literal text such as `<x1/>` are preserved.
+- **Translation credit**: manual corrections are applied to the copyright page even when it has the credit line, and the credit is not added twice.
+- **Model answers that are now rejected and retried instead of being accepted**:
+  - cut off by the token limit or by a dropped connection;
+  - Japanese text left untranslated, or the original echoed back;
+  - an answer with no letters;
+  - invented tags.
+  Pieces of very long paragraphs that fail are reported and are not stored in the memory.
+- **Errors the book now survives**:
+  - Rate limits (429) and temporary errors are retried with backoff, honouring `Retry-After`. If the server stays down, the job stops cleanly and can be resumed.
+  - A non-JSON answer from a proxy no longer crashes the job.
+  - Unicode line separators in streams no longer lose text.
+- **Errors that now stop the book with a clear message**: invalid API keys and missing models (401/403/404), and the same error repeated 5 times in a row. Before, the book was "completed" with the original text.
+- **Built-in engine**:
+  - `llama-server` is always stopped after a load timeout or a cancel.
+  - A busy fixed port is detected before starting.
+  - The fallback for older builds also removes `-ctk`/`-ctv`.
+- **Context budget**: every request is sized from its real prompt (glossary, story, instructions) and never exceeds the context.
+- **Interface and settings**:
+  - *Cancel* works while the model is loading.
+  - Stopping the engine no longer freezes the window.
+  - The engine cannot be stopped, and models cannot be deleted, while a translation is running.
+  - Settings and API keys are written atomically. A corrupted `secrets.json` is set aside instead of losing the other keys.
+- **Downloads**:
+  - Hugging Face downloads verify SHA-256 and resume safely with `If-Range`.
+  - An oversized `.part` file no longer blocks the download.
+  - llama.cpp archives are checked against their SHA-256 digest, and extraction uses the safe `data` filter. Python 3.11.4 or later is now required.
+- **Glossary**:
+  - Japanese/Chinese terms are found inside running text.
+  - Capitalized names that are also common words (*Will*, *Rose*, *Hope*) are matched case-sensitively.
+  - Names followed by honorifics (*Kirito-kun*) are recognized.
+  - Terms are no longer matched across two paragraphs.
+- **Prompts**:
+  - For Japanese sources, names are romanized in Hepburn and 「」/『』 become the target language's dialogue quotes.
+  - Honorifics are kept consistently unless your custom instructions say otherwise.
+  - Book text can no longer be read as instructions.
+- **Response parser**: tolerates extra attributes, code fences, trailing notes and preambles.
+- **Typography**: Japanese corner quotes and `……` are converted, and dialogue dashes are no longer glued.
+- **Story context**:
+  - The first-person narrator's gender is used even when the narrator has no name.
+  - Genders are normalized (*F*, *female*, *femmina*).
+  - A truncated analysis is recovered.
+- **Spell check**: regular forms of irregular Italian verbs (*prendetti*, *scrivuto*) are flagged.
+- **Language codes**: `zh-TW`, `pt_BR` and `jp` are recognized, and unknown codes no longer create fake languages.
+- **Review export**: the CSV is protected against spreadsheet formula injection, and the language codes in the HTML are escaped.
 
 ### 1.0.0 — 2026-11-26
 
@@ -95,9 +187,28 @@ First public release, rewritten from scratch by **LainX84** starting from an ear
 <a id="italiano"></a>
 ## 🇮🇹 Italiano
 
-### Non ancora rilasciato
+### 1.1.0 — 2026-12-05
 
 **Aggiunto**
+- **Controllo ortografico** (opzione, attiva di default): a fine libro ogni parola della traduzione viene cercata in un
+  elenco di parole della lingua di arrivo (`app/resources/wordlists/<lingua>.txt.gz`, da wordfreq, CC BY-SA 4.0); per
+  l'italiano vengono riconosciuti enclitici e desinenze regolari, così le coniugazioni rare non diventano falsi
+  allarmi. Si ignorano nomi propri, parole presenti anche nell'originale, termini del glossario e della storia e parole
+  ripetute in tutto il libro. Le parole inventate (*allanammo*, *rincorriromi*, *concozionato*) finiscono nel report
+  come «possibili parole inesistenti».
+- **Revisione mirata** (opzione, attiva di default): solo i paragrafi segnalati vengono rimandati al modello con
+  l'originale e le parole sospette; la correzione si tiene solo se le elimina e rispetta ancora il glossario. Molto più
+  veloce della seconda passata completa.
+- **Revisione affiancata** (pulsante *Revisione affiancata…*, proposto anche a fine traduzione): originale e
+  traduzione paragrafo per paragrafo in una pagina HTML autonoma (filtri, ricerca, parole evidenziate) più un CSV.
+  Controlli: testo non tradotto, lunghezza anomala, numeri diversi, virgolette sbilanciate, apostrofi/virgolette
+  dritti, parole della lingua d'origine, titoli non tradotti (es. *Miss*), parole inesistenti, glossario non
+  rispettato. Funziona su qualsiasi coppia di EPUB, anche libri tradotti con versioni precedenti.
+- Prompt italiano: regole per titoli e appellativi (*Duke → Duca*, *Count → Conte*, *Baron → Barone*; *Lord Lang*
+  resta; *my lord* → *mio signore*; *Miss* → *signorina*).
+- Prompt di revisione (seconda passata): elenco di falsi amici e calchi per l'italiano (*grudge* = *rancore*,
+  *actually*, *eventually*, *realize*…), parole inventate e concordanze; ora riceve anche il glossario e le istruzioni
+  personalizzate.
 - Ricerca online facoltativa della serie in *Contesto storia*: AniList (personaggi, genere, alias, trama senza
   spoiler), Wikipedia (riassunto e titolo ufficiale nella lingua di destinazione) e la wiki Fandom della serie
   (trovata in automatico o indicata a mano: genere/alias dalle infobox, termini del mondo narrativo). Si tengono solo
@@ -122,14 +233,91 @@ First public release, rewritten from scratch by **LainX84** starting from an ear
 - **Credito della traduzione** (opzione, attiva di default): una riga come *«Traduzione in italiano a cura di
   ShioriShift by LainX84 mediante AI»* viene aggiunta subito dopo quella del traduttore originale nella pagina del
   copyright (stesso stile), e nell'OPF un `dc:contributor` con ruolo MARC `trl`. Il credito originale resta invariato.
+- **Verifica aggiornamenti**: all'avvio (al massimo una volta al giorno, disattivabile in *Impostazioni →
+  Aggiornamenti*) ShioriShift chiede alle Release GitHub del progetto se esiste una versione più recente; in quel caso
+  un pulsante nella barra laterale apre le note della release con i link alla pagina della release e al pacchetto per
+  il tuo sistema (Windows, Linux, macOS Intel/Apple Silicon). Pulsante *Verifica aggiornamenti* manuale, versioni di
+  anteprima (beta) facoltative, *Ignora questa versione*. Nulla viene scaricato o installato da solo e non viene
+  inviato alcun dato personale.
+- CI: la build di una release si ferma se il tag (es. `v1.1.0`) non corrisponde a `__version__` in `app/__init__.py`
+  e in `pyproject.toml`, così la verifica aggiornamenti confronta sempre i numeri giusti.
+
+**Modificato**
+- Serve Python 3.11.4 o successivo (estrazione sicura degli archivi di llama.cpp).
+- Dopo l'aggiornamento alcuni segmenti vengono ritradotti invece di essere presi dalla memoria di traduzione: quelli il
+  cui testo inviato al modello è cambiato (ruby, span di sola punteggiatura, nomi come *Will*). Il resto della memoria
+  viene riutilizzato.
+- Glossario: i nomi che sono anche parole comuni (*Will*, *Rose*, *Hope*…) devono avere la maiuscola nel testo per
+  essere trovati; tutti gli altri termini continuano a ignorare le maiuscole.
+- Un codice lingua sconosciuto ora diventa inglese invece di creare una lingua fittizia.
+- Il ruby (furigana) viene tolto nella traduzione; il testo base viene tradotto.
 
 **Corretto**
+- Controllo del glossario: le parole di un termine devono essere in sequenza (al massimo due parolette di
+  collegamento in mezzo), quindi *Accademia Aristocratica Reale* non vale più come *Accademia Reale*.
+- Tipografia: anche gli apostrofi a fine parola (*un po'*) diventano curvi, a meno che il testo usi virgolette
+  singole dritte.
 - I numeri di volume nei nomi di file con trattino basso (`Magirevo_v01_Eng`) non venivano riconosciuti, quindi la
   chiave della serie includeva il volume.
 - Un contesto della storia salvato per un altro volume con lo stesso nome di file (es. Vol. 9) non viene più caricato
   per il Vol. 1: narratore, punto di vista e riassunto potevano essere sbagliati.
 - Infobox Fandom: un campo vuoto (`| alias =`) prendeva come valore la riga successiva (`| race = Vampire` finiva
   tra gli alias).
+
+- **Lettura e scrittura degli EPUB**
+  - I capitoli non codificati in UTF-8 (Shift_JIS, latin-1, UTF-16) vengono decodificati correttamente e scritti in UTF-8. Prima il loro testo poteva sparire o uscire rovinato.
+  - L'XHTML malformato (`&` o `<` nudi, `<br>` non chiusi) viene riparato invece di perdere testo senza avviso, e ogni riparazione finisce nel report.
+  - I nomi delle voci dello zip senza flag UTF-8 vengono letti correttamente.
+  - Le voci duplicate vengono saltate. Le voci non modificate conservano compressione e byte originali.
+  - Le voci della spine senza file vengono segnalate.
+  - Se il salvataggio fallisce non resta il file `.tmp`.
+- **Ruby (furigana)**: il testo base ora arriva al modello e viene tradotto. Le letture vengono tolte nella traduzione.
+- **Lingua**: la lingua d'arrivo viene impostata anche sugli elementi interni e sui documenti senza testo. L'OPF tiene un solo `dc:language` e aggiorna `dcterms:modified`. I file XHTML 1.1 non ricevono più un attributo `lang` non valido.
+- **Fedeltà della ricostruzione**: si conservano i prefissi dei namespace locali, gli spazi dentro un tag che avvolge tutto il paragrafo e il testo letterale come `<x1/>`.
+- **Credito della traduzione**: le correzioni manuali si applicano anche alla pagina del copyright con la riga di credito, e il credito non viene aggiunto due volte.
+- **Risposte del modello ora scartate e ritentate invece di essere accettate**:
+  - tagliate dal limite di token o da una connessione interrotta;
+  - testo giapponese rimasto non tradotto, o eco dell'originale;
+  - risposta senza lettere;
+  - tag inventati.
+  I pezzi dei paragrafi molto lunghi che falliscono vengono segnalati e non finiscono nella memoria.
+- **Errori a cui ora il libro sopravvive**:
+  - Limiti di frequenza (429) ed errori temporanei vengono ritentati con attese crescenti, rispettando `Retry-After`. Se il server resta giù il lavoro si ferma in modo pulito e si può riprendere.
+  - Una risposta non JSON di un proxy non fa più crashare il lavoro.
+  - I separatori di riga Unicode negli stream non fanno più perdere testo.
+- **Errori che ora fermano il libro con un messaggio chiaro**: chiavi API non valide e modelli inesistenti (401/403/404), e lo stesso errore ripetuto 5 volte di fila. Prima il libro risultava "completato" con il testo originale.
+- **Motore integrato**:
+  - `llama-server` viene sempre fermato dopo un timeout di caricamento o un annullamento.
+  - Una porta fissa già occupata viene rilevata prima dell'avvio.
+  - Il ripiego per le build vecchie toglie anche `-ctk`/`-ctv`.
+- **Budget di contesto**: ogni richiesta viene dimensionata sul prompt reale (glossario, storia, istruzioni) e non supera mai il contesto.
+- **Interfaccia e impostazioni**:
+  - *Annulla* funziona durante il caricamento del modello.
+  - Fermare il motore non blocca più la finestra.
+  - Durante una traduzione non si può fermare il motore né eliminare i modelli.
+  - Impostazioni e chiavi API vengono scritte in modo atomico. Un `secrets.json` corrotto viene messo da parte invece di far perdere le altre chiavi.
+- **Download**:
+  - I download da Hugging Face verificano lo SHA-256 e riprendono in modo sicuro con `If-Range`.
+  - Un file `.part` troppo lungo non blocca più il download.
+  - Gli archivi di llama.cpp vengono verificati con il loro digest SHA-256 ed estratti con il filtro sicuro `data`. Ora serve Python 3.11.4 o successivo.
+- **Glossario**:
+  - I termini giapponesi/cinesi vengono trovati dentro il testo.
+  - I nomi con la maiuscola che sono anche parole comuni (*Will*, *Rose*, *Hope*) vengono confrontati rispettando le maiuscole.
+  - I nomi seguiti da onorifici (*Kirito-kun*) vengono riconosciuti.
+  - I termini non combaciano più a cavallo di due paragrafi.
+- **Prompt**:
+  - Con sorgente giapponese i nomi vengono romanizzati in Hepburn e 「」/『』 diventano le virgolette dei dialoghi della lingua d'arrivo.
+  - Gli onorifici vengono mantenuti in modo coerente, salvo diversa indicazione nelle tue istruzioni.
+  - Il testo del libro non può più essere letto come istruzioni.
+- **Parser delle risposte**: tollera attributi in più, recinti di codice, note finali e preamboli.
+- **Tipografia**: virgolette ad angolo giapponesi e `……` vengono convertite, e i trattini dei dialoghi non vengono più incollati.
+- **Contesto della storia**:
+  - Il genere del narratore in prima persona viene usato anche se il narratore non ha nome.
+  - I generi vengono normalizzati (*F*, *female*, *femmina*).
+  - Un'analisi troncata viene recuperata.
+- **Controllo ortografico**: le forme regolari dei verbi irregolari italiani (*prendetti*, *scrivuto*) vengono segnalate.
+- **Codici lingua**: vengono riconosciuti `zh-TW`, `pt_BR` e `jp`, e i codici sconosciuti non creano più lingue fittizie.
+- **Export di revisione**: il CSV è protetto dalla formula injection nei fogli di calcolo e i codici lingua nell'HTML sono sottoposti a escape.
 
 ### 1.0.0 — 2026-11-26
 

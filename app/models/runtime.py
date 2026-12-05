@@ -8,7 +8,8 @@ Build Tools, niente Ollama/LM Studio.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -45,6 +46,18 @@ class RuntimeAsset:
     size: int
     extra: list[tuple[str, str, int]]  # file aggiuntivi (es. DLL CUDA): (nome, url, size)
     backend: str
+    #: impronte SHA-256 fornite dall'API di GitHub (campo ``digest``), per nome dell'asset
+    digests: dict[str, str] = field(default_factory=dict)
+
+
+def _asset_digest(asset: dict) -> str:
+    """«sha256:abcd…» → «abcd…» (vuoto se GitHub non lo fornisce)."""
+    digest = str(asset.get("digest") or "")
+    if digest.lower().startswith("sha256:"):
+        value = digest.split(":", 1)[1].strip().lower()
+        if re.fullmatch(r"[0-9a-f]{64}", value):
+            return value
+    return ""
 
 
 def installed_server(custom_path: str = "") -> Path | None:
@@ -130,7 +143,8 @@ def choose_asset(hw: HardwareInfo, prefer: str = "auto") -> RuntimeAsset:
                 chosen, used = pick(rf"bin-ubuntu-{arch}\.(zip|tar\.gz)$"), "cpu"
         if chosen:
             a = assets[chosen]
-            return RuntimeAsset(tag, chosen, a["browser_download_url"], int(a["size"]), extra, used)
+            digests = {n: _asset_digest(assets[n]) for n in [chosen, *(e[0] for e in extra)] if _asset_digest(assets[n])}
+            return RuntimeAsset(tag, chosen, a["browser_download_url"], int(a["size"]), extra, used, digests)
     raise RuntimeInstallError(
         t("Nessuna build di llama.cpp adatta trovata. Scaricala manualmente da https://github.com/ggml-org/llama.cpp/releases e indica il percorso di llama-server nella sezione Motore.")
     )
@@ -153,28 +167,24 @@ def install_runtime(
     for name, url, size in downloads:
         dest = tmp_dir / name
         if not (dest.exists() and dest.stat().st_size == size):
-            with requests.get(url, stream=True, timeout=(20, 120)) as resp:
-                resp.raise_for_status()
-                with open(dest, "wb") as fh:
-                    for chunk in resp.iter_content(1 << 20):
-                        if cancel is not None and cancel.is_set():
-                            raise RuntimeInstallError(t("Download annullato"))
-                        fh.write(chunk)
-                        done += len(chunk)
-                        if progress:
-                            progress(done, total, f"llama.cpp {asset.tag} ({asset.backend}) · {name}")
+            try:
+                with requests.get(url, stream=True, timeout=(20, 120)) as resp:
+                    resp.raise_for_status()
+                    with open(dest, "wb") as fh:
+                        for chunk in resp.iter_content(1 << 20):
+                            if cancel is not None and cancel.is_set():
+                                raise RuntimeInstallError(t("Download annullato"))
+                            fh.write(chunk)
+                            done += len(chunk)
+                            if progress:
+                                progress(done, total, f"llama.cpp {asset.tag} ({asset.backend}) · {name}")
+            except requests.RequestException as exc:
+                raise RuntimeInstallError(t("Download di llama.cpp non riuscito: {exc}", exc=exc)) from exc
         else:
             done += size
+        verify_download(dest, size, asset.digests.get(name, ""))
         target.mkdir(parents=True, exist_ok=True)
-        if name.endswith(".zip"):
-            with zipfile.ZipFile(dest) as zf:
-                zf.extractall(target)
-        else:
-            with tarfile.open(dest) as tf:
-                try:
-                    tf.extractall(target, filter="data")
-                except TypeError:  # Python < 3.11.4
-                    tf.extractall(target)
+        extract_archive(dest, target)
     exe = next(iter(sorted(target.rglob(EXE))), None)
     if exe is None:
         raise RuntimeInstallError(t("Archivio llama.cpp scaricato ma llama-server non trovato al suo interno."))
@@ -195,6 +205,44 @@ def install_runtime(
         progress(total, total, t("llama.cpp {tag} installato", tag=asset.tag))
     log.info("llama.cpp installato: %s", exe)
     return exe
+
+
+def verify_download(path: Path, size: int, sha256: str = "") -> None:
+    """Dimensione e impronta SHA-256 (se GitHub la fornisce) prima di estrarre: un archivio
+    troncato o alterato viene cancellato invece di essere estratto."""
+    actual = path.stat().st_size
+    if size and actual != size:
+        path.unlink(missing_ok=True)
+        raise RuntimeInstallError(t("Download di {name} incompleto ({got} di {size} byte): riprova.",
+                                    name=path.name, got=actual, size=size))
+    if sha256:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            while chunk := fh.read(8 << 20):
+                h.update(chunk)
+        if h.hexdigest() != sha256.lower():
+            path.unlink(missing_ok=True)
+            raise RuntimeInstallError(t("Il file {name} scaricato è danneggiato (impronta SHA-256 diversa): riprova il download.",
+                                        name=path.name))
+
+
+def extract_archive(archive: Path, target: Path) -> None:
+    """Estrae zip o tar.gz; gli errori dell'archivio diventano RuntimeInstallError.
+
+    Per i tar si usa ``filter="data"`` (niente percorsi assoluti, link fuori cartella, file speciali):
+    disponibile da Python 3.11.4, il minimo richiesto in pyproject.toml."""
+    try:
+        if archive.name.endswith(".zip"):
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(target)  # zipfile neutralizza già percorsi assoluti e «..»
+        else:
+            with tarfile.open(archive) as tf:
+                tf.extractall(target, filter="data")
+    except (zipfile.BadZipFile, tarfile.TarError, EOFError) as exc:
+        archive.unlink(missing_ok=True)
+        raise RuntimeInstallError(t("Archivio llama.cpp danneggiato ({name}): {exc}", name=archive.name, exc=exc)) from exc
+    except OSError as exc:
+        raise RuntimeInstallError(t("Estrazione di llama.cpp non riuscita: {exc}", exc=exc)) from exc
 
 
 def ensure_executable_env() -> dict[str, str]:

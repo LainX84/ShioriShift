@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 from typing import Any
 
 import requests
@@ -14,14 +13,19 @@ from app.i18n import t
 
 from app.llm.base import (
     GenParams,
+    LLMAuthError,
     LLMCancelled,
     LLMClient,
     LLMConnectionError,
     LLMContextError,
     LLMError,
+    LLMFatalError,
+    LLMTruncated,
     Message,
     TokenCallback,
     clean_output,
+    parse_retry_after,
+    with_retries,
 )
 
 log = logging.getLogger(__name__)
@@ -50,10 +54,38 @@ def _raise_for(resp: requests.Response, where: str) -> None:
     if resp.status_code in (400, 413, 422) and any(h in detail.lower() for h in _CONTEXT_HINTS):
         raise LLMContextError(msg)
     if resp.status_code in (401, 403):
-        raise LLMError(t("{where}: chiave API non valida o accesso negato ({detail})", where=where, detail=detail))
+        raise LLMAuthError(t("{where}: chiave API non valida o accesso negato ({detail})", where=where, detail=detail))
     if resp.status_code == 404:
-        raise LLMError(t("{where}: modello o endpoint non trovato ({detail})", where=where, detail=detail))
-    raise LLMConnectionError(msg) if resp.status_code >= 500 or resp.status_code == 429 else LLMError(msg)
+        raise LLMFatalError(t("{where}: modello o endpoint non trovato ({detail})", where=where, detail=detail))
+    if resp.status_code >= 500 or resp.status_code in (408, 429):
+        raise LLMConnectionError(msg, retry_after=parse_retry_after(resp.headers.get("Retry-After")))
+    raise LLMError(msg)
+
+
+def _json_body(resp: requests.Response, where: str) -> Any:
+    """JSON di una risposta 200; un corpo non JSON (proxy, captive portal, corpo vuoto) è un errore di connessione."""
+    try:
+        return resp.json()
+    except ValueError as exc:
+        ctype = resp.headers.get("Content-Type", "?")
+        raise LLMConnectionError(t("{name}: risposta non valida dal server (non JSON, {ctype})", name=where, ctype=ctype)) from exc
+
+
+def _lines(resp: requests.Response, where: str):  # noqa: ANN202
+    """Righe di uno stream SSE/NDJSON divise solo su «\n» e decodificate in UTF-8.
+
+    ``iter_lines(decode_unicode=True)`` usa ``str.splitlines()``, che spezza anche su U+2028,
+    U+2029 e U+0085: caratteri che llama-server e Ollama mandano senza escape nel JSON."""
+    try:
+        for raw in resp.iter_lines(delimiter=b"\n"):
+            yield raw.rstrip(b"\r").decode("utf-8", errors="replace")
+    except requests.RequestException as exc:
+        raise LLMConnectionError(t("{name}: connessione interrotta ({exc})", name=where, exc=exc)) from exc
+
+
+def _truncated(where: str, text: str) -> LLMTruncated:
+    log.warning("%s: risposta troncata (limite di token raggiunto)", where)
+    return LLMTruncated(t("{name}: risposta troncata (limite di token raggiunto)", name=where), clean_output(text))
 
 
 class OpenAICompatClient(LLMClient):
@@ -79,6 +111,8 @@ class OpenAICompatClient(LLMClient):
         self.extra_headers = extra_headers or {}
         self.send_repeat_penalty = send_repeat_penalty
         self._session = requests.Session()
+        #: motivo di fine dell'ultima risposta ("stop", "length"...), se il server lo indica
+        self.last_finish_reason: str | None = None
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", **self.extra_headers}
@@ -90,10 +124,13 @@ class OpenAICompatClient(LLMClient):
         try:
             resp = self._session.get(f"{self.base_url}/models", headers=self._headers(), timeout=15)
             _raise_for(resp, self.name)
-            data = resp.json().get("data", [])
+            data = _json_body(resp, self.name).get("data", [])
             return sorted(str(m.get("id")) for m in data if m.get("id"))
         except requests.RequestException as exc:
             raise LLMConnectionError(t("{name} non raggiungibile su {url}: {exc}", name=self.name, url=self.base_url, exc=exc)) from exc
+
+    def close(self) -> None:
+        self._session.close()
 
     def chat(
         self,
@@ -116,22 +153,11 @@ class OpenAICompatClient(LLMClient):
         if self.send_repeat_penalty:
             body["repeat_penalty"] = params.repeat_penalty
         body.update(self.extra_body)
-
-        last_exc: Exception | None = None
-        for attempt in range(3):
-            try:
-                return self._stream(body, cancel, on_token)
-            except LLMConnectionError as exc:
-                last_exc = exc
-                if cancel is not None and cancel.is_set():
-                    raise LLMCancelled("Annullato") from exc
-                wait = 2 * (attempt + 1)
-                log.warning("%s: errore temporaneo (%s), nuovo tentativo tra %ss", self.name, exc, wait)
-                time.sleep(wait)
-        raise last_exc or LLMConnectionError("errore sconosciuto")
+        return with_retries(lambda cb: self._stream(body, cancel, cb), name=self.name, cancel=cancel, on_token=on_token)
 
     def _stream(self, body: dict[str, Any], cancel: threading.Event | None, on_token: TokenCallback | None) -> str:
         url = f"{self.base_url}/chat/completions"
+        self.last_finish_reason = None
         try:
             resp = self._session.post(url, headers=self._headers(), json=body, stream=True, timeout=(15, self.timeout))
         except requests.RequestException as exc:
@@ -141,49 +167,65 @@ class OpenAICompatClient(LLMClient):
             ctype = resp.headers.get("Content-Type", "")
             if "text/event-stream" not in ctype and "stream" not in ctype:
                 # alcuni server ignorano stream=true
-                data = resp.json()
-                return clean_output(self._content_from(data))
-            # Gli stream SSE non dichiarano il charset: requests userebbe ISO-8859-1 e
-            # rovinerebbe accenti e virgolette tipografiche (“ → â). Il protocollo è sempre UTF-8.
-            resp.encoding = "utf-8"
+                data = _json_body(resp, self.name)
+                text = self._content_from(data)
+                self.last_finish_reason = self._finish_from(data)
+                if self.last_finish_reason == "length":
+                    raise _truncated(self.name, text)
+                return clean_output(text)
             parts: list[str] = []
-            finish = None
-            try:
-                for raw in resp.iter_lines(decode_unicode=True):
-                    if cancel is not None and cancel.is_set():
-                        raise LLMCancelled("Annullato")
-                    if not raw or not raw.startswith("data:"):
-                        continue
-                    payload = raw[5:].strip()
-                    if payload == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(payload)
-                    except json.JSONDecodeError:
-                        continue
-                    if "error" in chunk:
-                        raise LLMError(f"{self.name}: {chunk['error']}")
-                    for choice in chunk.get("choices", []):
-                        delta = choice.get("delta") or {}
-                        piece = delta.get("content") or ""
-                        if piece:
-                            parts.append(piece)
-                            if on_token:
-                                on_token(piece)
-                        finish = choice.get("finish_reason") or finish
-            except requests.RequestException as exc:
-                raise LLMConnectionError(t("{name}: connessione interrotta ({exc})", name=self.name, exc=exc)) from exc
-        text = clean_output("".join(parts))
+            finish: str | None = None
+            done = False
+            bad = 0
+            for line in _lines(resp, self.name):
+                if cancel is not None and cancel.is_set():
+                    raise LLMCancelled("Annullato")
+                if not line or not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    done = True
+                    break
+                try:
+                    chunk = json.loads(payload)
+                except json.JSONDecodeError:
+                    bad += 1
+                    log.warning("%s: riga dello stream non valida ignorata: %r", self.name, payload[:200])
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                if "error" in chunk:
+                    raise LLMError(f"{self.name}: {chunk['error']}")
+                for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content") or ""
+                    if piece:
+                        parts.append(piece)
+                        if on_token:
+                            on_token(piece)
+                    finish = choice.get("finish_reason") or finish
+        self.last_finish_reason = finish
+        text = "".join(parts)
         if finish == "length":
-            log.warning("%s: risposta troncata (max_tokens raggiunto)", self.name)
-        return text
+            raise _truncated(self.name, text)
+        if not done and finish is None:
+            # connessione chiusa a metà (server caduto, proxy): la risposta non è completa
+            raise LLMConnectionError(t("{name}: risposta interrotta prima della fine", name=self.name))
+        return clean_output(text)
 
     @staticmethod
-    def _content_from(data: dict[str, Any]) -> str:
+    def _content_from(data: Any) -> str:
         try:
             return str(data["choices"][0]["message"].get("content") or "")
-        except (KeyError, IndexError, TypeError):
+        except (KeyError, IndexError, TypeError, AttributeError):
             return ""
+
+    @staticmethod
+    def _finish_from(data: Any) -> str | None:
+        try:
+            return data["choices"][0].get("finish_reason")
+        except (KeyError, IndexError, TypeError, AttributeError):
+            return None
 
 
 class OllamaClient(LLMClient):
@@ -201,21 +243,25 @@ class OllamaClient(LLMClient):
         self.context_size = context_size
         self.timeout = timeout
         self._session = requests.Session()
+        self.last_finish_reason: str | None = None
 
     def list_models(self) -> list[str]:
         try:
             resp = self._session.get(f"{self.base_url}/api/tags", timeout=10)
             _raise_for(resp, "Ollama")
-            return sorted(m["name"] for m in resp.json().get("models", []))
+            return sorted(m["name"] for m in _json_body(resp, "Ollama").get("models", []))
         except requests.RequestException as exc:
             raise LLMConnectionError(t("{name} non raggiungibile su {url}: {exc}", name="Ollama", url=self.base_url, exc=exc)) from exc
 
-    def start(self, status=None) -> None:
+    def start(self, status=None, cancel=None) -> None:  # noqa: ANN001
         if not self.model:
             raise LLMError(t("Nessun modello Ollama selezionato."))
 
-    def chat(self, messages, params, cancel=None, on_token=None) -> str:
-        body = {
+    def close(self) -> None:
+        self._session.close()
+
+    def chat(self, messages, params, cancel=None, on_token=None) -> str:  # noqa: ANN001
+        body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "stream": True,
@@ -231,25 +277,37 @@ class OllamaClient(LLMClient):
         }
         if params.stop:
             body["options"]["stop"] = params.stop
+        return with_retries(lambda cb: self._stream(body, cancel, cb), name="Ollama", cancel=cancel, on_token=on_token)
+
+    def _post(self, body: dict[str, Any]) -> requests.Response:
         try:
-            resp = self._session.post(f"{self.base_url}/api/chat", json=body, stream=True, timeout=(15, self.timeout))
+            return self._session.post(f"{self.base_url}/api/chat", json=body, stream=True, timeout=(15, self.timeout))
         except requests.RequestException as exc:
             raise LLMConnectionError(t("{name} non raggiungibile su {url}: {exc}", name="Ollama", url=self.base_url, exc=exc)) from exc
+
+    def _stream(self, body: dict[str, Any], cancel: threading.Event | None, on_token: TokenCallback | None) -> str:
+        self.last_finish_reason = None
+        resp = self._post(body)
         if resp.status_code == 400 and "think" in resp.text.lower():
-            body.pop("think")  # modelli che non supportano il parametro
-            resp = self._session.post(f"{self.base_url}/api/chat", json=body, stream=True, timeout=(15, self.timeout))
+            resp.close()
+            body.pop("think", None)  # modelli che non supportano il parametro
+            resp = self._post(body)
         parts: list[str] = []
+        done = False
+        reason: str | None = None
         with resp:
             _raise_for(resp, "Ollama")
-            resp.encoding = "utf-8"
-            for raw in resp.iter_lines(decode_unicode=True):
+            for line in _lines(resp, "Ollama"):
                 if cancel is not None and cancel.is_set():
                     raise LLMCancelled("Annullato")
-                if not raw:
+                if not line.strip():
                     continue
                 try:
-                    chunk = json.loads(raw)
+                    chunk = json.loads(line)
                 except json.JSONDecodeError:
+                    log.warning("Ollama: riga dello stream non valida ignorata: %r", line[:200])
+                    continue
+                if not isinstance(chunk, dict):
                     continue
                 if chunk.get("error"):
                     raise LLMError(f"Ollama: {chunk['error']}")
@@ -259,8 +317,16 @@ class OllamaClient(LLMClient):
                     if on_token:
                         on_token(piece)
                 if chunk.get("done"):
+                    done = True
+                    reason = chunk.get("done_reason")
                     break
-        return clean_output("".join(parts))
+        self.last_finish_reason = reason
+        text = "".join(parts)
+        if reason == "length":
+            raise _truncated("Ollama", text)
+        if not done:
+            raise LLMConnectionError(t("{name}: risposta interrotta prima della fine", name="Ollama"))
+        return clean_output(text)
 
 
 class AnthropicClient(LLMClient):
@@ -274,16 +340,23 @@ class AnthropicClient(LLMClient):
             self.base_url = self.base_url[:-3]
         self.timeout = timeout
         self._session = requests.Session()
+        self.last_finish_reason: str | None = None
 
     def _headers(self) -> dict[str, str]:
         return {"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
 
     def list_models(self) -> list[str]:
-        resp = self._session.get(f"{self.base_url}/v1/models", headers=self._headers(), timeout=15)
+        try:
+            resp = self._session.get(f"{self.base_url}/v1/models", headers=self._headers(), timeout=15)
+        except requests.RequestException as exc:
+            raise LLMConnectionError(t("{name} non raggiungibile su {url}: {exc}", name="Anthropic", url=self.base_url, exc=exc)) from exc
         _raise_for(resp, self.name)
-        return [m["id"] for m in resp.json().get("data", [])]
+        return [m["id"] for m in _json_body(resp, self.name).get("data", [])]
 
-    def chat(self, messages, params, cancel=None, on_token=None) -> str:
+    def close(self) -> None:
+        self._session.close()
+
+    def chat(self, messages, params, cancel=None, on_token=None) -> str:  # noqa: ANN001
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         convo = [m for m in messages if m["role"] != "system"]
         body: dict[str, Any] = {
@@ -291,20 +364,72 @@ class AnthropicClient(LLMClient):
             "max_tokens": params.max_tokens,
             "temperature": params.temperature,
             "messages": convo,
+            "stream": True,  # in streaming l'annullamento interrompe subito la risposta
         }
         if system:
             body["system"] = system
         if params.stop:
             body["stop_sequences"] = params.stop
+        return with_retries(lambda cb: self._stream(body, cancel, cb), name=self.name, cancel=cancel, on_token=on_token)
+
+    def _stream(self, body: dict[str, Any], cancel: threading.Event | None, on_token: TokenCallback | None) -> str:
+        self.last_finish_reason = None
         try:
-            resp = self._session.post(f"{self.base_url}/v1/messages", headers=self._headers(), json=body, timeout=(15, self.timeout))
+            resp = self._session.post(f"{self.base_url}/v1/messages", headers=self._headers(), json=body,
+                                      stream=True, timeout=(15, self.timeout))
         except requests.RequestException as exc:
             raise LLMConnectionError(t("{name} non raggiungibile su {url}: {exc}", name="Anthropic", url=self.base_url, exc=exc)) from exc
-        _raise_for(resp, self.name)
-        data = resp.json()
-        text = "".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text")
-        if on_token:
-            on_token(text)
+        parts: list[str] = []
+        stop_reason: str | None = None
+        finished = False
+        with resp:
+            _raise_for(resp, self.name)
+            if "text/event-stream" not in resp.headers.get("Content-Type", ""):
+                data = _json_body(resp, self.name)
+                text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+                self.last_finish_reason = data.get("stop_reason")
+                if self.last_finish_reason == "max_tokens":
+                    raise _truncated(self.name, text)
+                if on_token and text:
+                    on_token(text)
+                return clean_output(text)
+            for line in _lines(resp, self.name):
+                if cancel is not None and cancel.is_set():
+                    raise LLMCancelled("Annullato")
+                if not line.startswith("data:"):
+                    continue
+                try:
+                    event = json.loads(line[5:].strip())
+                except json.JSONDecodeError:
+                    log.warning("%s: riga dello stream non valida ignorata: %r", self.name, line[:200])
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = event.get("type")
+                if kind == "error":
+                    err = event.get("error") or {}
+                    message = f"{self.name}: {err.get('message') or err}"
+                    if err.get("type") in ("overloaded_error", "api_error", "rate_limit_error"):
+                        raise LLMConnectionError(message)
+                    raise LLMError(message)
+                if kind == "content_block_delta":
+                    delta = event.get("delta") or {}
+                    piece = delta.get("text") or ""
+                    if delta.get("type") == "text_delta" and piece:
+                        parts.append(piece)
+                        if on_token:
+                            on_token(piece)
+                elif kind == "message_delta":
+                    stop_reason = (event.get("delta") or {}).get("stop_reason") or stop_reason
+                elif kind == "message_stop":
+                    finished = True
+                    break
+        self.last_finish_reason = stop_reason
+        text = "".join(parts)
+        if stop_reason == "max_tokens":
+            raise _truncated(self.name, text)
+        if not finished and stop_reason is None:
+            raise LLMConnectionError(t("{name}: risposta interrotta prima della fine", name=self.name))
         return clean_output(text)
 
 

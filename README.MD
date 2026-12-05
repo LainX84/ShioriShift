@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v1.0.0</b> · Python 3.11+ · Windows / Linux / macOS · by <a href="https://github.com/LainX84">LainX84</a><br/>
+  <b>v1.1.0</b> · Python 3.11.4+ · Windows / Linux / macOS · by <a href="https://github.com/LainX84">LainX84</a><br/>
   <a href="#english">English</a> · <a href="#italiano">Italiano</a>
 </p>
 
@@ -101,7 +101,7 @@ like Japanese writing and the right page has horizontal lines like Western text.
 
 **From source**
 
-1. Install [Python 3.11 or newer](https://www.python.org/downloads/) (on Windows tick *“Add python.exe to PATH”*).
+1. Install [Python 3.11.4 or newer](https://www.python.org/downloads/) (on Windows tick *“Add python.exe to PATH”*).
 2. Double-click **`ShioriShift.pyw`**. The first time it creates a `venv` folder and installs the
    dependencies (a few minutes), then the interface opens. From then on it starts immediately.
 3. **Models** → *Install llama.cpp*, then download the model marked **★ Recommended for your PC**.
@@ -149,6 +149,8 @@ to the provider you choose. API keys are stored locally in `config/secrets.json`
 via environment variables `SHIORISHIFT_<SERVICE>_API_KEY`.
 The optional online series lookup (off by default) sends only the series title and wiki page names to AniList,
 Wikipedia and Fandom, never the text of the book; answers are cached in `cache/web/`.
+The update check (at most once a day, can be turned off in *Settings → Updates*) only asks `api.github.com` for the
+list of ShioriShift releases; nothing is downloaded or installed automatically.
 
 ### Development
 
@@ -162,7 +164,7 @@ pyinstaller ShioriShift.spec   # executable for the current system in dist/ (Win
 ```
 
 GitHub Actions runs the tests on Windows, Linux and macOS for every push and pull request. Pushing a tag such as
-`v1.0.0` builds the executables for all four platforms and publishes them in a GitHub release.
+`v1.1.0` builds the executables for all four platforms and publishes them in a GitHub release.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -277,7 +279,7 @@ verticali come la scrittura giapponese e quella destra righe orizzontali come un
 
 **Da sorgente**
 
-1. Installa [Python 3.11 o superiore](https://www.python.org/downloads/) (su Windows spunta *“Add python.exe to PATH”*).
+1. Installa [Python 3.11.4 o superiore](https://www.python.org/downloads/) (su Windows spunta *“Add python.exe to PATH”*).
 2. Doppio clic su **`ShioriShift.pyw`**. La prima volta crea la cartella `venv` e installa le dipendenze
    (qualche minuto), poi si apre l'interfaccia. Dalle volte successive parte subito.
 3. **Modelli** → *Installa llama.cpp*, poi scarica il modello con l'etichetta **★ Consigliato per il tuo PC**.
@@ -326,6 +328,8 @@ inviato al fornitore scelto. Le chiavi API restano in `config/secrets.json` (esc
 d'ambiente `SHIORISHIFT_<SERVIZIO>_API_KEY`.
 La ricerca online della serie (facoltativa, disattivata di serie) invia ad AniList, Wikipedia e Fandom solo il titolo
 della serie e i nomi delle pagine della wiki, mai il testo del libro; le risposte restano in cache in `cache/web/`.
+La verifica aggiornamenti (al massimo una volta al giorno, disattivabile in *Impostazioni → Aggiornamenti*) chiede
+soltanto ad `api.github.com` l'elenco delle release di ShioriShift; nulla viene scaricato o installato da solo.
 
 ### Sviluppo
 
@@ -338,7 +342,7 @@ python "ShioriShift.pyw"
 pyinstaller ShioriShift.spec   # eseguibile per il sistema in uso in dist/ (Windows: ./build.ps1)
 ```
 
-GitHub Actions esegue i test su Windows, Linux e macOS a ogni push e pull request. Pubblicando un tag come `v1.0.0`
+GitHub Actions esegue i test su Windows, Linux e macOS a ogni push e pull request. Pubblicando un tag come `v1.1.0`
 vengono creati gli eseguibili per le quattro piattaforme e pubblicati in una release di GitHub.
 
 Vedi [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) e [CONTRIBUTING.md](CONTRIBUTING.md).

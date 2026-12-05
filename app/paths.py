@@ -90,3 +90,32 @@ def runtime_dir() -> Path:
     path = llm_dir() / "_engine"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def atomic_write_text(path: Path, text: str, mode: int | None = None) -> None:
+    """Scrive ``path`` in modo atomico: file temporaneo nella stessa cartella, fsync e ``os.replace``.
+
+    Un'interruzione (crash, disco pieno, chiusura forzata) lascia il file precedente intatto invece
+    di un file vuoto o troncato. ``mode`` (es. 0o600) viene applicato dove il sistema lo supporta."""
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            try:
+                os.chmod(tmp, mode)
+            except OSError:  # file system che non supporta i permessi POSIX
+                pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise

@@ -24,7 +24,8 @@ from urllib.parse import urlparse
 import requests
 
 from app import __version__
-from app.engine.story_context import Character, StoryContext
+from app.engine.glossary import HONORIFIC_RE
+from app.engine.story_context import GENDER_MAP, Character, StoryContext
 
 log = logging.getLogger(__name__)
 
@@ -34,10 +35,7 @@ CACHE_TTL = 14 * 24 * 3600  # le informazioni di una serie cambiano poco
 
 Status = Callable[[str], None] | None
 
-_GENDER_MAP = {
-    "male": "male", "m": "male", "man": "male", "boy": "male", "maschio": "male", "maschile": "male",
-    "female": "female", "f": "female", "woman": "female", "girl": "female", "femmina": "female", "femminile": "female",
-}
+_GENDER_MAP = GENDER_MAP  # stessa mappa del contesto della storia
 # categorie Fandom comuni per i termini del mondo narrativo
 _TERM_CATEGORIES = ("Terminology", "Glossary", "Magic", "Spells", "Skills", "Abilities", "Locations", "Places",
                     "Countries", "Organizations", "Races", "Species", "Items", "Titles")
@@ -235,12 +233,23 @@ def _split_aliases(value: str) -> list[str]:
     return [p.strip(" \"“”'") for p in parts if 1 < len(p.strip()) <= 40]
 
 
+# fine del nome: fine parola, genitivo («Ren's») oppure onorifico col trattino («Miyako-san»)
+_NAME_END = rf"(?:['’]s)?(?:(?![\w-])|(?=-{HONORIFIC_RE}(?!\w)))"
+
+
 class _NameIndex:
     """Ricerca veloce di nomi e frasi nel testo del libro (parola intera, senza maiuscole/minuscole)."""
 
     def __init__(self, text: str) -> None:
         self.text = text or ""
-        self.words = {w.casefold() for w in re.findall(r"[^\W\d_][\w'’-]*", self.text)}
+        self.words: set[str] = set()
+        for w in re.findall(r"[^\W\d_][\w'’-]*", self.text):
+            w = w.casefold()
+            self.words.add(w)
+            # «miyako-san» → «miyako», «san»; «ren's» → «ren»
+            base = re.sub(r"['’]s$", "", w)
+            self.words.add(base)
+            self.words.update(p for p in re.split(r"[-'’]", base) if p)
 
     def has_phrase(self, phrase: str) -> bool:
         phrase = phrase.strip()
@@ -250,7 +259,7 @@ class _NameIndex:
         if not all(w.casefold().strip(".,'’") in self.words for w in words if len(w) > 2):
             return False
         pattern = r"\s+".join(re.escape(w) for w in words)
-        return re.search(rf"(?<![\w-]){pattern}(?![\w-])", self.text, re.IGNORECASE) is not None
+        return re.search(rf"(?<![\w-]){pattern}{_NAME_END}", self.text, re.IGNORECASE) is not None
 
     def has_character(self, c: WebCharacter) -> bool:
         if any(self.has_phrase(n) for n in (c.name, *c.aliases)):
@@ -263,7 +272,7 @@ class _NameIndex:
 
     def _capitalized_mid_sentence(self, word: str) -> bool:
         """Il nome compare con la maiuscola anche a metà frase (esclude «Will», «Rose» a inizio frase)."""
-        for m in re.finditer(rf"(?<![\w-]){re.escape(word)}(?![\w-])", self.text):
+        for m in re.finditer(rf"(?<![\w-]){re.escape(word)}{_NAME_END}", self.text):
             before = self.text[: m.start()].rstrip(" \t\"“‘'(")
             if before and (before[-1].isalnum() or before[-1] in ",;:"):
                 return True

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
@@ -55,6 +56,8 @@ class TranslatePage(Page):
         super().__init__(t("Traduci un libro"), t("Carica un EPUB, scegli le lingue e avvia: struttura, immagini e indice restano intatti."))
         self.state = state
         self.job: TranslationJob | None = None
+        # evento di annullamento del lavoro in corso: esiste già durante il caricamento del modello
+        self._cancel: threading.Event | None = None
         self._last_output: Path | None = None
         self._started_at = 0.0
 
@@ -131,13 +134,21 @@ class TranslatePage(Page):
         grid.addWidget(self.credit, 5, 1, 1, 4)
         self.typography = QCheckBox(t("Uniforma virgolette, puntini di sospensione, apostrofi e trattini allo stile dell'originale"))
         grid.addWidget(self.typography, 6, 1, 1, 4)
-        grid.addWidget(label(t("Salva come"), "muted"), 7, 0)
+        self.spell_check = QCheckBox(t("Controllo ortografico: segnala nel report le parole che non esistono"))
+        self.spell_check.setToolTip(t("Cerca ogni parola della traduzione in un elenco di parole della lingua di arrivo. "
+                                      "Nomi propri e termini ripetuti nel libro non vengono segnalati."))
+        grid.addWidget(self.spell_check, 7, 1, 1, 4)
+        self.review_flagged = QCheckBox(t("Revisione mirata: ricontrolla con il modello solo i paragrafi con parole sospette"))
+        self.review_flagged.setToolTip(t("A fine libro invia al modello originale e traduzione dei soli paragrafi segnalati, "
+                                         "indicando le parole sospette. Molto più veloce della seconda passata completa."))
+        grid.addWidget(self.review_flagged, 8, 1, 1, 4)
+        grid.addWidget(label(t("Salva come"), "muted"), 9, 0)
         out_row = QHBoxLayout()
         self.output = QLineEdit()
         self.output.setPlaceholderText(t("Percorso del file tradotto"))
         out_row.addWidget(self.output, 1)
         out_row.addWidget(button(t("Sfoglia…"), None, self.choose_output))
-        grid.addLayout(out_row, 7, 1, 1, 4)
+        grid.addLayout(out_row, 9, 1, 1, 4)
         opts.add_layout(grid)
 
         engine_row = QHBoxLayout()
@@ -180,6 +191,9 @@ class TranslatePage(Page):
         actions.addWidget(self.pause_btn)
         actions.addWidget(self.stop_btn)
         actions.addStretch(1)
+        actions.addWidget(button(t("Revisione affiancata…"), "ghost", self.choose_review,
+                                 tooltip=t("Confronta un EPUB originale con la sua traduzione paragrafo per paragrafo, "
+                                           "con i controlli automatici (pagina HTML e CSV).")))
         actions.addWidget(button(t("Correggi un libro tradotto…"), "ghost", self.choose_report,
                                  tooltip=t("Apri il report (…_report.json) di un libro già tradotto per correggerne i segmenti.")))
         wrap = QWidget()
@@ -230,6 +244,9 @@ class TranslatePage(Page):
         self.translate_title.toggled.connect(self._save_options)
         self.credit.toggled.connect(self._save_options)
         self.typography.toggled.connect(self._save_options)
+        self.spell_check.toggled.connect(self._save_options)
+        self.spell_check.toggled.connect(self.review_flagged.setEnabled)
+        self.review_flagged.toggled.connect(self._save_options)
         self.src.currentIndexChanged.connect(self._save_options)
         self.tgt.currentIndexChanged.connect(self._on_target_changed)
         state.book_changed.connect(self.refresh_book)
@@ -271,10 +288,12 @@ class TranslatePage(Page):
         self.translate_title.blockSignals(True)
         self.translate_title.setChecked(ts.translate_title)
         self.translate_title.blockSignals(False)
-        for box, value in ((self.credit, ts.translator_credit), (self.typography, ts.normalize_typography)):
+        for box, value in ((self.credit, ts.translator_credit), (self.typography, ts.normalize_typography),
+                           (self.spell_check, ts.spell_check), (self.review_flagged, ts.review_flagged)):
             box.blockSignals(True)
             box.setChecked(value)
             box.blockSignals(False)
+        self.review_flagged.setEnabled(ts.spell_check)
         self.refresh_engine()
 
     def _save_options(self, *_: object) -> None:
@@ -287,6 +306,8 @@ class TranslatePage(Page):
         ts.translate_title = self.translate_title.isChecked()
         ts.translator_credit = self.credit.isChecked()
         ts.normalize_typography = self.typography.isChecked()
+        ts.spell_check = self.spell_check.isChecked()
+        ts.review_flagged = self.review_flagged.isChecked()
         self.state.settings_manager.save(self.state.settings)
         self._update_memory_stat()
 
@@ -377,7 +398,7 @@ class TranslatePage(Page):
             self.st_words.set(fmt_int(words))
             self._update_memory_stat()
 
-        run_task(work, on_done=done, on_error=lambda e: self.st_segments.set("errore"))
+        run_task(work, on_done=done, on_error=lambda e: self.st_segments.set(t("errore")))
 
     def _update_memory_stat(self) -> None:
         if self.state.book:
@@ -395,8 +416,10 @@ class TranslatePage(Page):
         self.pause_btn.setEnabled(running)
         self.stop_btn.setEnabled(running)
         for w in (self.src, self.tgt, self.quality, self.review, self.use_context, self.translate_title, self.credit,
-                  self.typography, self.output):
+                  self.typography, self.spell_check, self.review_flagged, self.output):
             w.setEnabled(not running)
+        if not running:
+            self.review_flagged.setEnabled(self.spell_check.isChecked())
         self.state.translating = running
 
     def _confirm_model(self) -> bool:
@@ -495,14 +518,14 @@ class TranslatePage(Page):
             if self.state.book is None:
                 return
         if self.src.currentData() == self.tgt.currentData():
-            QMessageBox.warning(self, "Lingue", "La lingua di origine e quella di destinazione coincidono.")
+            QMessageBox.warning(self, t("Lingue"), t("La lingua di origine e quella di destinazione coincidono."))
             return
         e = self.state.settings.engine
         if e.provider == "builtin" and not self._confirm_model():
             return
         out = Path(self.output.text().strip() or default_output_path(self.state.book.path, self.tgt.currentData(), self.state.output_folder))
         if out.resolve() == self.state.book.path.resolve():
-            QMessageBox.warning(self, "Destinazione", "Il file di destinazione non può essere l'originale.")
+            QMessageBox.warning(self, t("Destinazione"), t("Il file di destinazione non può essere l'originale."))
             return
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -521,11 +544,17 @@ class TranslatePage(Page):
         self._started_at = time.monotonic()
         book_path = self.state.book.path
         settings = self.state.settings.translation
+        cancel = threading.Event()  # creato prima del caricamento del modello: «Interrompi» funziona già lì
+        self._cancel = cancel
 
         def work() -> JobResult:
             from app.epub.book import EpubBook
+            from app.llm.base import LLMCancelled
 
-            client = self.state.get_client(status=lambda m: self.progress_signal.emit(m))
+            try:
+                client = self.state.get_client(status=lambda m: self.progress_signal.emit(m), cancel=cancel)
+            except LLMCancelled:
+                return JobResult(None, False)
             ctx = client.context_size or self.state.settings.engine.context_size
             job = TranslationJob(
                 EpubBook.open(book_path),
@@ -540,6 +569,7 @@ class TranslatePage(Page):
                 on_progress=self.progress_signal.emit,
                 prompt_format=self.state.prompt_format(),
             )
+            job.cancel_event = cancel
             self.job = job
             job.prepare()
             return job.run(out)
@@ -559,11 +589,12 @@ class TranslatePage(Page):
             self.p_status.setText(t("Pausa al termine del lotto in corso…"))
 
     def stop(self) -> None:
-        if not self.job:
+        cancel = self.job.cancel_event if self.job else self._cancel
+        if cancel is None:
             return
         if QMessageBox.question(self, t("Interrompi"), t("Interrompere la traduzione?\nIl lavoro svolto resta in memoria: "
                                 "riavviando, il libro riprende da dove si era fermato.")) == QMessageBox.StandardButton.Yes:
-            self.job.cancel_event.set()
+            cancel.set()
             self.p_status.setText(t("Interruzione in corso…"))
 
     def _on_progress(self, p: object) -> None:
@@ -586,9 +617,14 @@ class TranslatePage(Page):
     def _finished(self, result: object) -> None:
         assert isinstance(result, JobResult)
         self.job = None
+        self._cancel = None
         self._set_running(False)
         self._update_memory_stat()
         self.banner.clear_actions()
+        if not result.completed and result.error:
+            # fermata dal motore (chiave non valida, modello inesistente, server irraggiungibile...)
+            self._failed(result.error)
+            return
         if not result.completed:
             self._queue_active = False  # interrotta dall'utente: la coda si ferma, i libri restano in attesa
             self.banner.show_message(t("Traduzione interrotta. I segmenti già tradotti sono salvati: premi «Avvia» per riprendere."), "warning")
@@ -611,6 +647,10 @@ class TranslatePage(Page):
             if report_path_for(result.output_path).exists():
                 self.banner.actions.addWidget(button(t("Correggi segmenti"), "primary", self.open_editor))
             self.banner.actions.addWidget(button(t("Apri report"), None, self.open_report))
+        if self.state.book is not None:
+            source = self.state.book.path
+            self.banner.actions.addWidget(button(t("Revisione affiancata"), None,
+                                                 lambda: self.export_review(source, result.output_path)))
         self.p_status.setText(t("Salvato in {path}", path=result.output_path))
         if self._queue_active and self.state.book is not None:
             self._queue_done.append((self.state.book.path, result))
@@ -621,6 +661,7 @@ class TranslatePage(Page):
 
     def _failed(self, message: str) -> None:
         self.job = None
+        self._cancel = None
         self._set_running(False)
         self._update_memory_stat()
         self.banner.clear_actions()
@@ -658,6 +699,53 @@ class TranslatePage(Page):
                                               t("Report ShioriShift (*_report.json)"))
         if path:
             self.open_editor(Path(path))
+
+    def choose_review(self) -> None:
+        """Revisione affiancata di un libro già tradotto: originale (il libro aperto, se c'è) e traduzione."""
+        folder = self.state.settings.last_folder
+        original = self.state.book.path if self.state.book else None
+        if original is None:
+            path, _ = QFileDialog.getOpenFileName(self, t("Scegli l'EPUB originale"), folder, t("EPUB (*.epub)"))
+            if not path:
+                return
+            original = Path(path)
+        start = str(self._last_output) if self._last_output else str(original.parent)
+        path, _ = QFileDialog.getOpenFileName(self, t("Scegli l'EPUB tradotto da confrontare con «{name}»", name=original.name),
+                                              start, t("EPUB (*.epub)"))
+        if path:
+            self.export_review(original, Path(path))
+
+    def export_review(self, original: Path, translated: Path) -> None:
+        from app.engine.review_export import export_review
+
+        same_book = self.state.book is not None and self.state.book.path == original
+        glossary = self.state.effective_glossary() if same_book else None
+        allowed: list[str] = []
+        story = self.state.story if same_book else None
+        if story is not None:
+            allowed = [*story.terms.values(), *(n for c in story.characters for n in (c.name, *c.aliases))]
+        ts = self.state.settings.translation
+
+        def work() -> object:
+            return export_review(original, translated, ts.source_language, ts.target_language, glossary, allowed)
+
+        def done(result: object) -> None:
+            self.banner.clear_actions()
+            self.banner.show_message(t("Revisione affiancata pronta: {n} paragrafi da controllare su {total}.",
+                                       n=result.flagged, total=len(result.rows)), "success")
+            self.banner.actions.addWidget(button(t("Apri revisione"), "primary",
+                                                 lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.html_path)))))
+            self.banner.actions.addWidget(button(t("Apri CSV"), None,
+                                                 lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.csv_path)))))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.html_path)))
+
+        def failed(message: str) -> None:
+            self.banner.clear_actions()
+            self.banner.show_message(t("Revisione affiancata non riuscita:") + f" {message}", "danger")
+
+        self.banner.clear_actions()
+        self.banner.show_message(t("Preparazione della revisione affiancata…"), "info")
+        run_task(work, on_done=done, on_error=failed)
 
     def open_report(self) -> None:
         if self._last_output:

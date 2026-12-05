@@ -18,7 +18,8 @@ import threading
 import time
 from typing import Any
 
-from app.llm.base import GenParams, LLMClient
+from app.llm.base import GenParams, LLMClient, LLMTruncated
+from app.paths import atomic_write_text
 
 log = logging.getLogger(__name__)
 
@@ -92,8 +93,7 @@ class BenchmarkStore:
             for k, v in values.items():
                 setattr(current, k, v)
             data[self.key(model_name)] = asdict(current)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            atomic_write_text(self.path, json.dumps(data, indent=2, ensure_ascii=False))
             return current
 
     def put_benchmark(self, model_name: str, gen_tps: float, prompt_tps: float, context: int, method: str) -> BenchResult:
@@ -140,7 +140,10 @@ def run_benchmark(client: LLMClient, prompt_format: str = "chat", target_code: s
         stamps.append(time.monotonic())
 
     start = time.monotonic()
-    text = client.chat(messages, GenParams(temperature=0.0, max_tokens=BENCH_TOKENS), cancel=cancel, on_token=on_token)
+    try:
+        text = client.chat(messages, GenParams(temperature=0.0, max_tokens=BENCH_TOKENS), cancel=cancel, on_token=on_token)
+    except LLMTruncated as exc:  # il limite di BENCH_TOKENS è voluto: conta il testo generato
+        text = exc.partial
     end = time.monotonic()
     out_tokens = max(len(stamps), estimate_tokens(text))
     prompt_tokens = sum(estimate_tokens(m["content"]) for m in messages)
