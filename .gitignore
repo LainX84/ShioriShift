@@ -10,6 +10,7 @@ build/
 dist/
 
 # Dati locali / local data
+.claude/
 config/
 cache/
 logs/
