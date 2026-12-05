@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Build:  pyinstaller ShioriShift.spec   (oppure / or: build.ps1 · GitHub Actions: .github/workflows/release.yml)
+# Build:  pyinstaller ShioriShift.spec   (oppure / or: build.ps1)
 # Windows / Linux -> dist/ShioriShift/ (cartella portabile / portable folder)
 # macOS           -> dist/ShioriShift.app
 import re

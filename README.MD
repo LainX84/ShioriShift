@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/LainX84/ShioriShift/actions/workflows/tests.yml"><img src="https://github.com/LainX84/ShioriShift/actions/workflows/tests.yml/badge.svg" alt="Tests"/></a>
+  <a href="https://github.com/LainX84/ShioriShift/actions/workflows/build.yml"><img src="https://github.com/LainX84/ShioriShift/actions/workflows/build.yml/badge.svg" alt="Test &amp; Build"/></a>
   <a href="https://github.com/LainX84/ShioriShift/releases/latest"><img src="https://img.shields.io/github/v/release/LainX84/ShioriShift" alt="Release"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"/></a>
 </p>
