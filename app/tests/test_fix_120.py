@@ -226,5 +226,5 @@ def test_repo_names_validated(tmp_path: Path):
     assert repo_from_folder(models / "a..__b" / "m.gguf", models) == "a../b"  # punti ordinari: nome valido
     (models / "..__b").mkdir()
     assert repo_from_folder(models / "..__b" / "m.gguf", models) == ""
-    (models / "a__b:c").mkdir()
+    # solo il nome conta (su Windows una cartella con «:» non si può nemmeno creare)
     assert repo_from_folder(models / "a__b:c" / "m.gguf", models) == ""

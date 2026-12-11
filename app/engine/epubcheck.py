@@ -160,10 +160,12 @@ def _parse(report: dict) -> CheckResult:
     return CheckResult(out, str(checker.get("checkerVersion", "")))
 
 
-# Su Windows uno script .bat/.cmd viene eseguito da cmd.exe, che interpreta &, |, ^, % … negli argomenti
-# («Spice & Wolf.epub» lancerebbe «Wolf.epub» come comando). Con gli script si passano solo percorsi «sicuri».
+# Su Windows uno script .bat/.cmd viene eseguito da cmd.exe, che interpreta &, |, <, >, ^, %, !, " e i separatori
+# , ; = negli argomenti («Spice & Wolf.epub» lancerebbe «Wolf.epub» come comando). Con gli script si passano solo
+# percorsi fatti di caratteri innocui: lettere, cifre, spazi, - _ . : \ / ~ (nomi brevi «RUNNER~1») e le parentesi
+# di «Program Files (x86)».
 _SCRIPT_SUFFIXES = (".bat", ".cmd")
-_SAFE_ARG = re.compile(r"^[\w\-.:\\/ ]+$")
+_SAFE_ARG = re.compile(r"^[\w\-.:\\/ ~()]+$")
 
 
 def _is_script(cmd: list[str]) -> bool:

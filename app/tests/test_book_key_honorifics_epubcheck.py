@@ -326,6 +326,17 @@ def test_bat_wrapper_gets_safe_arguments(tmp_path: Path, monkeypatch):
     assert len(captured) == 2
 
 
+@pytest.mark.parametrize("arg, ok", [
+    (r"C:\Users\RUNNER~1\AppData\Local\Temp\shiorishift_epubcheck_x.epub", True),  # nome breve di Windows
+    (r"C:\Program Files (x86)\epubcheck\epubcheck.bat", True),
+    (r"C:\Users\magri\Visual Studio Code\ShioriShift\x.epub", True),
+    ("Spice & Wolf.epub", False), ("a|b", False), ("50%off", False), ("a^b", False), ('a"b', False),
+    ("a,b", False), ("a;b", False), ("a=b", False), ("a!b", False), ("a<b", False),
+])
+def test_safe_script_arguments(arg: str, ok: bool):
+    assert bool(epubcheck._SAFE_ARG.match(arg)) is ok
+
+
 def test_epubcheck_can_be_cancelled(tmp_path: Path):
     import threading
     import time
