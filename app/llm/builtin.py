@@ -122,6 +122,12 @@ class BuiltinLlamaClient(OpenAICompatClient):
     def running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
+    @property
+    def pid(self) -> int | None:
+        """PID di llama-server (per ``SystemMonitor``); None se spento."""
+        proc = self._proc
+        return proc.pid if proc is not None and proc.poll() is None else None
+
     def build_command(self, exe: Path) -> list[str]:
         assert self.model_path is not None
         cmd = [

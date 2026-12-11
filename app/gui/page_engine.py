@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from html import escape
 import time
 from pathlib import Path
 
@@ -28,6 +29,8 @@ from app.llm.base import GenParams, LLMTruncated
 from app.llm.factory import create_client
 from app.llm.remote import CLOUD_PRESETS
 from app.models.hub import scan_local_models
+from app.models.model_updates import UPDATE_AVAILABLE, ollama_model_update
+from app.models.runtime import check_ollama_update
 from app.engine.translation_models import PROMPT_FORMATS, translategemma_prompt
 from app.settings import PROVIDERS
 
@@ -218,9 +221,77 @@ class EnginePage(Page):
         ctx.currentIndexChanged.connect(lambda: self._set("context_size", ctx.currentData()))
         form.addRow(t("Contesto"), ctx)
         card.add_layout(form)
+        if kind == "ollama":
+            self._ollama_updates(card)
         if kind == "lmstudio":
             card.add(label(t("Suggerimento: in LM Studio carica il modello con «Context Length» ≥ 8192, altrimenti le richieste vengono rifiutate (errore 400)."), "faint", wrap=True))
         return card
+
+    def _ollama_updates(self, card: Card) -> None:
+        """Controlli di aggiornamento per Ollama: modello scelto e versione del programma (solo segnalazione)."""
+        row = QHBoxLayout()
+        self.ollama_model_btn = button(t("Verifica aggiornamento del modello"), None, self.check_ollama_model,
+                                       tooltip=t("Confronta il modello scelto con il registro ufficiale di Ollama."))
+        self.ollama_engine_btn = button(t("Verifica versione di Ollama"), None, self.check_ollama_engine,
+                                        tooltip=t("Confronta la versione in esecuzione con l'ultima release su GitHub."))
+        row.addWidget(self.ollama_model_btn)
+        row.addWidget(self.ollama_engine_btn)
+        row.addStretch(1)
+        card.add_layout(row)
+        self.ollama_info = label("", "muted", wrap=True, selectable=True)
+        self.ollama_info.setOpenExternalLinks(True)
+        self.ollama_info.setTextFormat(Qt.TextFormat.RichText)
+        self.ollama_info.hide()
+        card.add(self.ollama_info)
+
+    def _show_ollama_info(self, html: str) -> None:
+        self.ollama_info.setText(html)
+        self.ollama_info.show()
+
+    def check_ollama_model(self) -> None:
+        e = self.state.settings.engine
+        model = e.ollama_model.strip()
+        if not model:
+            self._show_ollama_info(escape(t("Scegli prima un modello Ollama.")))
+            return
+        self.ollama_model_btn.setEnabled(False)
+        self._show_ollama_info(escape(t("Verifica in corso…")))
+
+        def done(res: object) -> None:
+            self.ollama_model_btn.setEnabled(True)
+            text = escape(res.message)  # type: ignore[attr-defined]
+            if res.status == UPDATE_AVAILABLE:  # type: ignore[attr-defined]
+                text += "<br>" + escape(t("Per aggiornarlo esegui nel terminale:")) + f" <code>ollama pull {escape(model)}</code>"
+            self._show_ollama_info(text)
+
+        def fail(msg: str) -> None:
+            self.ollama_model_btn.setEnabled(True)
+            self._show_ollama_info(escape(t("Verifica non riuscita:") + f" {msg}"))
+
+        run_task(lambda: ollama_model_update(e.ollama_url, model), on_done=done, on_error=fail)
+
+    def check_ollama_engine(self) -> None:
+        url = self.state.settings.engine.ollama_url
+        self.ollama_engine_btn.setEnabled(False)
+        self._show_ollama_info(escape(t("Verifica in corso…")))
+
+        def done(res: object) -> None:
+            self.ollama_engine_btn.setEnabled(True)
+            if res.installed and not res.available:  # type: ignore[attr-defined]  # aggiornato: solo il segno
+                self._show_ollama_info("✓ " + escape(t("Tutto aggiornato")))
+                self.ollama_info.setToolTip(res.message)  # type: ignore[attr-defined]
+                return
+            self.ollama_info.setToolTip("")
+            text = escape(res.message)  # type: ignore[attr-defined]
+            if res.available and res.url:  # type: ignore[attr-defined]
+                text += f' <a href="{escape(res.url)}">{escape(t("Pagina di download"))}</a>'  # type: ignore[attr-defined]
+            self._show_ollama_info(text)
+
+        def fail(msg: str) -> None:
+            self.ollama_engine_btn.setEnabled(True)
+            self._show_ollama_info(escape(t("Verifica non riuscita:") + f" {msg}"))
+
+        run_task(lambda: check_ollama_update(url), on_done=done, on_error=fail)
 
     def _cloud_page(self) -> QWidget:
         e = self.state.settings.engine

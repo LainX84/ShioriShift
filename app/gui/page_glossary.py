@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -42,9 +43,13 @@ class GlossaryPage(Page):
         self.scope_hint = label("", "faint", wrap=True)
         card.add(self.scope_hint)
 
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels([t("Originale"), t("Traduzione"), t("Nota")])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels([t("Originale"), t("Traduzione"), t("Nota"), t("Maiuscole esatte")])
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeaderItem(3).setToolTip(t(
+            "Il termine vale solo scritto esattamente così: «Senior» come appellativo, ma non «my senior»."))
         self.table.verticalHeader().hide()
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -108,16 +113,27 @@ class GlossaryPage(Page):
             self.table.setItem(row, 0, QTableWidgetItem(term.source))
             self.table.setItem(row, 1, QTableWidgetItem(term.target))
             self.table.setItem(row, 2, QTableWidgetItem(term.note))
+            self.table.setItem(row, 3, self._case_item(term.match_case))
         self._loading = False
         self._apply_filter()
+
+    @staticmethod
+    def _case_item(checked: bool) -> QTableWidgetItem:
+        """Casella «Maiuscole esatte» (colonna 3)."""
+        item = QTableWidgetItem("")
+        item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        return item
 
     def _collect(self) -> list[GlossaryTerm]:
         out = []
         for row in range(self.table.rowCount()):
             cells = [self.table.item(row, c) for c in range(3)]
             src, tgt, note = [(c.text().strip() if c else "") for c in cells]
+            case = self.table.item(row, 3)
+            match_case = case is not None and case.checkState() == Qt.CheckState.Checked
             if src and tgt:
-                out.append(GlossaryTerm(src, tgt, True, note))
+                out.append(GlossaryTerm(src, tgt, True, note, match_case))
         return out
 
     def _save(self) -> None:
@@ -138,6 +154,7 @@ class GlossaryPage(Page):
         self.table.insertRow(row)
         for c in range(3):
             self.table.setItem(row, c, QTableWidgetItem(""))
+        self.table.setItem(row, 3, self._case_item(False))
         self._loading = False
         self.table.setCurrentCell(row, 0)
         self.table.editItem(self.table.item(row, 0))

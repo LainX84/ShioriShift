@@ -11,6 +11,7 @@ dist/
 
 # Dati locali / local data
 .claude/
+Claude outputs/
 config/
 cache/
 logs/
@@ -27,3 +28,8 @@ LLM/*
 example/*
 !example/Alice in Wonderland (demo).epub
 !example/Alice in Wonderland (demo)_story_context.json
+
+# Pacchetti creati in locale / locally built packages
+ShioriShift-v*-setup.exe
+ShioriShift-v*.zip
+release_notes.md

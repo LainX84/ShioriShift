@@ -15,6 +15,8 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import html
+import json
 import logging
 from pathlib import Path
 import re
@@ -26,7 +28,7 @@ from lxml import etree
 from app.engine.credits import COPYRIGHT_DOC, CREDIT_ANCHOR, OPF_CONTRIBUTOR, credit_text, has_credit
 from app.engine.glossary import Glossary, GlossaryTerm
 from app.engine.languages import find_language
-from app.engine.memory import TranslationMemory
+from app.engine.memory import MARKER, TranslationMemory
 from app.engine.prompts import (
     clean_segment,
     parse_segments,
@@ -34,10 +36,11 @@ from app.engine.prompts import (
     review_user_prompt,
     system_prompt,
     targeted_review_hint,
+    has_honorifics,
     user_prompt,
 )
 from app.engine.spelling import SpellChecker, frequent_words
-from app.engine.story_context import StoryContext
+from app.engine.story_context import PovNarrator, StoryContext, pov_label, pov_narration
 from app.engine.translation_models import translategemma_prompt
 from app.engine.typography import TypographyStyle, detect_style, normalize
 from app.epub.book import EpubBook
@@ -77,6 +80,7 @@ _SEG_CLOSE_RE = re.compile(r"<\s*/\s*seg\s*>", re.IGNORECASE)
 
 BATCH_CAP = {"fast": 1400, "balanced": 900, "quality": 550}
 MAX_SEGMENTS = {"fast": 40, "balanced": 25, "quality": 14}
+RECENT_REQUESTS = 10  # richieste considerate per la velocità «recente» in JobStats
 CONTEXT_MARGIN = 96  # token di sicurezza (template di chat, stima approssimata)
 SAME_ERROR_LIMIT = 5  # stesso errore su richieste senza testo in comune: il modello/servizio è rotto, stop
 SAME_ERROR_TOTAL_LIMIT = 25  # stesso errore di fila in assoluto (cascata di un solo paragrafo ≈ 6-10 richieste)
@@ -84,6 +88,12 @@ SAME_ERROR_TOTAL_LIMIT = 25  # stesso errore di fila in assoluto (cascata di un 
 
 # errori che fermano il libro invece di finire in un ripiego
 _STOP = (LLMCancelled, LLMConnectionError, LLMFatalError)
+
+
+class JobSuspended(LLMCancelled):
+    """Sospensione richiesta (``suspend_event``): sollevata solo tra un lotto e l'altro, mai a metà di un lotto.
+
+    Tutto ciò che è stato validato è già nella memoria di traduzione: rilanciando il job si riprende da qui."""
 
 
 class _PromptTooLarge(Exception):
@@ -146,6 +156,32 @@ class Progress:
 
 
 @dataclass(slots=True)
+class JobStats:
+    """Istantanea dell'andamento del job (lettura sicura da un altro thread, nessun lock)."""
+
+    done: int = 0
+    total: int = 0
+    cached: int = 0  # segmenti presi dalla memoria (inclusi i corretti a mano)
+    translated_now: int = 0  # segmenti completati in questa esecuzione (done - cached)
+    words_done: int = 0  # parole del testo originale dei segmenti completati
+    gen_tokens: int = 0
+    gen_seconds: float = 0.0
+    avg_tokens_per_s: float = 0.0
+    recent_tokens_per_s: float = 0.0  # media sulle ultime ~10 richieste
+    requests: int = 0  # richieste inviate al modello
+    failed_requests: int = 0  # richieste finite in errore (rete, troncamento, contesto...)
+    retries: int = 0  # richieste di ripetizione fatte dal job (segmento singolo, glossario, pezzi, nuovi giri di rete)
+    segments_per_min: float = 0.0  # sui soli segmenti tradotti ora, sul tempo attivo
+    eta_seconds: float = 0.0  # 0 = non ancora stimabile
+    active_seconds: float = 0.0
+    paused: bool = False  # il job è fermo in attesa (pausa effettiva, non solo richiesta)
+    suspended: bool = False  # il job si è fermato per una sospensione
+    doc_index: int = 0
+    doc_count: int = 0
+    current_doc: str = ""
+
+
+@dataclass(slots=True)
 class JobResult:
     output_path: Path | None
     completed: bool
@@ -156,6 +192,7 @@ class JobResult:
     tokens_per_s: float = 0.0  # velocità effettiva misurata (0 se troppo poche richieste)
     generated_tokens: int = 0
     error: str = ""  # motivo dell'arresto (chiave non valida, server irraggiungibile...); vuoto se annullato
+    suspended: bool = False  # fermato da suspend_event tra due lotti: completed=False, error="", lavoro in memoria
 
 
 @dataclass(slots=True)
@@ -188,7 +225,9 @@ class TranslationJob:
         self.context_size = max(2048, context_size or 8192)
         self.glossary = glossary or Glossary()
         self.story = story if settings.use_story_context else None
-        self.book_key = book_key or book.path.stem
+        # politica sugli onorifici del libro: vale anche senza il contesto della storia nel prompt
+        self.honorifics = story.honorifics if story is not None else "keep"
+        self.book_key = book_key or book.book_key
         self.on_progress = on_progress
         # "translategemma": un segmento per richiesta con il prompt ufficiale del modello
         self.prompt_format = prompt_format
@@ -196,6 +235,8 @@ class TranslationJob:
         self.tgt = find_language(settings.target_language)
         self.pause_event = threading.Event()
         self.cancel_event = threading.Event()
+        # sospensione (limite di tempo, spegnimento...): il job si ferma tra un lotto e l'altro e restituisce suspended=True
+        self.suspend_event = threading.Event()
         self.issues: list[Issue] = []
         self.docs: list[_Doc] = []
         self._done = 0
@@ -204,10 +245,22 @@ class TranslationJob:
         self._gen_tokens = 0
         self._gen_seconds = 0.0
         self._started = 0.0
+        self._ended = 0.0
+        # (secondi di pausa già conclusi, inizio della pausa in corso): un solo attributo, sostituito per intero,
+        # così chi legge da un altro thread non vede mai valori a metà
+        self._pause: tuple[float, float | None] = (0.0, None)
+        self._suspended = False
+        self._words_done = 0
+        self._requests = 0
+        self._failed_requests = 0
+        self._retries = 0
+        self._recent: tuple[tuple[int, float], ...] = ()  # (token, secondi) delle ultime richieste riuscite
         self._doc_index = 0
         self._current_doc = ""
         self._previous: list[str] = []
         self._sig_cache: dict[str, str] = {}
+        # narratore dei segmenti nelle parti con un altro punto di vista (id(seg) -> narratore)
+        self._pov: dict[int, PovNarrator] = {}
         self.typography: TypographyStyle | None = None
         self.spelling: SpellChecker | None = None
         # testo applicato a ogni segmento (id(seg) -> testo) e segmenti corretti a mano nell'editor
@@ -253,6 +306,7 @@ class TranslationJob:
                 except Exception as exc:
                     self.issues.append(Issue(ncx.href, "", t("indice NCX non leggibile ({exc})", exc=exc)))
         self._total = sum(len(d.document.segments) for d in self.docs)
+        self._map_pov()
         if self.settings.normalize_typography:
             # stile tipografico dominante dell'originale (virgolette, puntini, apostrofi, trattini)
             self.typography = detect_style(
@@ -261,6 +315,63 @@ class TranslationJob:
         if self.settings.spell_check and self.src.code != self.tgt.code:
             self.spelling = SpellChecker.for_language(self.tgt.code)
         return self._total
+
+    def _map_pov(self) -> None:
+        """Narratore di ogni segmento nelle parti con un altro punto di vista.
+
+        Le web novel e molte light novel cambiano narratore con un'intestazione («—Miyuki’s Perspective—»,
+        «Side: Kondo», «美雪視点»): da lì fino all'intestazione successiva (o alla fine del capitolo) la prima
+        persona è quel personaggio, non il narratore principale. Senza questa informazione il modello
+        concorda al maschile anche le narratrici («sono rimasto» detto da Miyuki)."""
+        self._pov = {}
+        story = self.story or StoryContext()
+        unknown: dict[str, str] = {}  # narratore senza genere -> documento della prima occorrenza
+        for doc in self.docs:
+            if doc.is_ncx:
+                continue
+            current: PovNarrator | None = None  # ogni capitolo riparte dal narratore principale
+            for seg in doc.document.segments:
+                label = pov_label(seg.plain)
+                if label is not None:
+                    current = story.resolve_pov(label)
+                    if current is not None and current.gender == "unknown" and not any(
+                            n.casefold() == current.name.casefold() for n in unknown):
+                        unknown[current.name] = doc.href
+                if current is not None:
+                    self._pov[id(seg)] = current
+        if unknown:
+            names = ", ".join(sorted(unknown, key=str.casefold))
+            first = next(iter(unknown.values()))  # documento in cui compare il primo
+            self.issues.append(Issue(first, names, t(
+                "narratori di capitolo senza genere nel contesto della storia: {names}. Aggiungili ai personaggi "
+                "con il genere, così la prima persona concorda correttamente", names=names)))
+
+    def _adopt_pov(self, seg: Segment) -> None:
+        """Segmento letto fuori dal job (editor): prende il narratore dello stesso segmento del libro."""
+        if id(seg) in self._pov or not seg.doc or seg.mode == "text" and seg.seg_id.startswith("opf#"):
+            return
+        if not self.docs:
+            try:
+                self.prepare()
+            except Exception as exc:  # il narratore è un aiuto: mai bloccare la ritraduzione per questo
+                log.warning("Narratore del segmento non ricavabile: %s", exc)
+                return
+        doc = next((d for d in self.docs if d.href == seg.doc), None)
+        if doc is None:
+            return
+        same = [s for s in doc.document.segments if s.seg_id == seg.seg_id and s.source == seg.source]
+        if not same:
+            same = [s for s in doc.document.segments if s.source == seg.source]
+        pov = self._pov.get(id(same[0])) if same else None
+        if pov is not None:
+            self._pov[id(seg)] = pov
+
+    def _story_block(self, text: str, seg: Segment | None) -> str:
+        """Contesto della storia per il prompt, con il narratore della parte in cui si trova ``seg``."""
+        pov = self._pov.get(id(seg)) if seg is not None else None
+        if self.story is not None:
+            return self.story.render(text, self.tgt.english, pov=pov)
+        return pov_narration(pov, self.tgt.english) if pov is not None else ""
 
     @property
     def total_segments(self) -> int:
@@ -274,12 +385,18 @@ class TranslationJob:
         if not self.docs:
             self.prepare()
         self._started = time.monotonic()
+        self._ended = 0.0
+        self._pause = (0.0, None)
         replacements: dict[str, bytes] = {}
         completed = True
+        suspended = False
+        error = ""
         title: str | None = None
+        description: str | None = None
         try:
             if self.settings.translate_title:
                 title = self._translate_title()
+            description = self._translate_description()
             for index, doc in enumerate(self.docs):
                 self._doc_index = index
                 self._current_doc = doc.href.split("/")[-1]
@@ -302,26 +419,66 @@ class TranslationJob:
                     continue
                 self._set_language(doc.document)
                 replacements[doc.href] = doc.document.serialize()
+        except JobSuspended:
+            # sospeso tra due lotti: ogni segmento validato è già nella memoria, la ripresa non perde nulla
+            completed = False
+            suspended = True
+            self._suspended = True
         except LLMCancelled:
             completed = False
-            error = ""
         except (LLMConnectionError, LLMFatalError) as exc:
             # chiave non valida, modello inesistente, server irraggiungibile: inutile continuare.
             # Quanto già tradotto è nella memoria: rilanciando si riprende da qui.
             completed = False
             error = str(exc)
             log.error("Traduzione fermata: %s", error)
-        elapsed = time.monotonic() - self._started
+        self._ended = time.monotonic()
+        elapsed = self._ended - self._started
         if not completed:
-            log.info("Traduzione interrotta: %s/%s segmenti salvati nella memoria", self._done, self._total)
-            return JobResult(None, False, self.issues, self._total, self._cached, elapsed, error=error)
+            log.info("Traduzione %s: %s/%s segmenti salvati nella memoria", "sospesa" if suspended else "interrotta",
+                     self._done, self._total)
+            return JobResult(None, False, self.issues, self._total, self._cached, elapsed, error=error, suspended=suspended)
 
         self._emit(t("Scrittura EPUB…"))
         contributor = OPF_CONTRIBUTOR if self.settings.translator_credit else None
-        self.book.save(output_path, replacements, language_code=self.tgt.code, title=title, contributor=contributor)
+        self.book.save(output_path, replacements, language_code=self.tgt.code, title=title, contributor=contributor,
+                       description=description)
+        if self.settings.epubcheck:
+            self._validate_epub(output_path)
         self._write_report(output_path)
         tps = self._gen_tokens / self._gen_seconds if self._gen_tokens >= 300 and self._gen_seconds > 0 else 0.0
         return JobResult(output_path, True, self.issues, self._total, self._cached, elapsed, tps, self._gen_tokens)
+
+    #: errori di epubcheck elencati uno per uno nel report (gli altri vengono solo contati)
+    EPUBCHECK_LIST_LIMIT = 30
+
+    def _validate_epub(self, output_path: Path) -> None:
+        """epubcheck sull'EPUB scritto (se installato): nel report solo gli errori che l'originale non aveva."""
+        from app.engine.epubcheck import EpubcheckCancelled, EpubcheckError, find_epubcheck, validate_translation
+
+        cmd = find_epubcheck(self.settings.epubcheck_path)
+        if cmd is None:
+            log.info("epubcheck non installato: validazione saltata")
+            return
+        self._emit(t("Validazione con epubcheck…"))
+        try:
+            # l'EPUB è già scritto: Annulla interrompe solo la validazione, che viene segnalata come non fatta
+            result = validate_translation(cmd, output_path, self.book.path, cancel=self.cancel_event)
+        except EpubcheckCancelled:
+            self.issues.append(Issue(output_path.name, "", t("epubcheck non eseguito: validazione annullata")))
+            return
+        except EpubcheckError as exc:
+            self.issues.append(Issue(output_path.name, "", t("epubcheck non riuscito: {reason}", reason=exc)))
+            return
+        if result.original_errors:
+            log.info("epubcheck: %d errori erano già nell'originale (non segnalati)", result.original_errors)
+        for m in result.new_errors[: self.EPUBCHECK_LIST_LIMIT]:
+            where = m.path or self.book.opf_path
+            line = f":{m.line}" if m.line >= 0 else ""
+            self.issues.append(Issue(where, f"{m.id}{line}", t("epubcheck {id}: {message}", id=m.id, message=m.message)))
+        extra = len(result.new_errors) - self.EPUBCHECK_LIST_LIMIT
+        if extra > 0:
+            self.issues.append(Issue(output_path.name, "", t("epubcheck: altri {n} errori non elencati", n=extra)))
 
     def _set_language(self, document: XhtmlDocument) -> None:
         """Lingua d'arrivo nel documento; aggiorna anche gli elementi interni con la lingua d'origine."""
@@ -362,14 +519,11 @@ class TranslationJob:
         source = (self.book.metadata.title or "").strip()
         if not source:
             return None
-        seg = Segment(seg_id="opf#title", doc=self.book.opf_path, source=source, element=etree.Element("title"), mode="text")
-        key = TranslationMemory.key(source, self.src.code, self.tgt.code, self.model_id, self.settings.quality + "|title")
-        manual = self.memory.get(TranslationMemory.manual_key(source, self.src.code, self.tgt.code, "title"))
-        if manual:
-            return manual
-        cached = self.memory.get(key)
-        if cached and self._validate(seg, cached) is None:
-            return cached
+        seg = self._title_segment(source)
+        key = self._title_key(source)
+        known = self.cached_title()
+        if known:
+            return known
         self._emit(t("Traduzione del titolo…"))
         try:
             text = self._request([seg], hint="This is the title of the book: translate it as a title, nothing else.").get(1)
@@ -385,6 +539,82 @@ class TranslationJob:
             return title
         self.issues.append(Issue(self.book.opf_path, source, t("titolo non tradotto: {reason}", reason=problem),
                                  kind="title", source=source, target=source))
+        return None
+
+    def _translate_description(self) -> str | None:
+        """Descrizione del libro nei metadati (dc:description), tradotta paragrafo per paragrafo.
+
+        Molti EPUB la scrivono come HTML con escape («<p>…</p>»): si traduce solo il testo e si ricostruiscono
+        i paragrafi. Se un paragrafo non riesce resta l'originale e lo si segnala nel report."""
+        source = (self.book.metadata.description or "").strip()
+        if not source or self.src.code == self.tgt.code:
+            return None
+        has_html = bool(re.search(r"<\s*(?:p|br|div)\b", source, re.IGNORECASE))
+        if has_html:
+            blocks = re.split(r"<\s*/\s*p\s*>|<\s*br\s*/?\s*>|<\s*/\s*div\s*>", source, flags=re.IGNORECASE)
+        else:
+            blocks = re.split(r"\n\s*\n", source)
+        paragraphs = [p for p in (re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", b))).strip() for b in blocks) if p]
+        if not paragraphs:
+            return None
+        self._emit(t("Traduzione della descrizione…"))
+        out: list[str] = []
+        failed = False
+        for i, para in enumerate(paragraphs):
+            seg = Segment(seg_id=f"opf#description{i}", doc=self.book.opf_path, source=para,
+                          element=etree.Element("description"), mode="text")
+            key = TranslationMemory.key(para, self.src.code, self.tgt.code, self.model_id,
+                                        self.settings.quality + "|description")
+            text = self.memory.get(key)
+            if text is None or self._validate(seg, text) is not None:
+                text = None
+                problem = t("nessuna risposta utilizzabile")
+                for attempt in range(max(1, self.settings.max_retries)):
+                    try:
+                        temp = None if attempt == 0 else min(0.8, self.settings.temperature + 0.15 * attempt)
+                        got = self._request([seg], temperature=temp,
+                                            hint="This is the blurb of the book shown by reading apps: translate it, nothing else.").get(1)
+                    except _STOP:
+                        raise
+                    except LLMError as exc:
+                        problem = str(exc)
+                        continue
+                    problem = t("nessuna risposta utilizzabile") if not got else self._validate(seg, got)
+                    if got and problem is None:
+                        text = strip_tags(got)
+                        self.memory.put(key, para, text, self.model_id, self.src.code, self.tgt.code, self.book_key)
+                        break
+                if text is None:
+                    failed = True
+                    self.issues.append(Issue(self.book.opf_path, para[:120],
+                                             t("descrizione non tradotta: {reason}", reason=problem)))
+                    text = para
+            if self.typography is not None:
+                text = normalize(text, self.typography, para)
+            out.append(text)
+        if failed and all(a == b for a, b in zip(out, paragraphs)):
+            return None  # niente di tradotto: la descrizione originale resta com'è
+        if has_html:
+            return "".join(f"<p>{html.escape(p, quote=False)}</p>" for p in out)
+        return "\n\n".join(out)
+
+    def _title_segment(self, source: str) -> Segment:
+        return Segment(seg_id="opf#title", doc=self.book.opf_path, source=source, element=etree.Element("title"), mode="text")
+
+    def _title_key(self, source: str) -> str:
+        return TranslationMemory.key(source, self.src.code, self.tgt.code, self.model_id, self.settings.quality + "|title")
+
+    def cached_title(self) -> str | None:
+        """Titolo già tradotto nella memoria (correzione manuale o traduzione valida), senza chiamare il modello."""
+        source = (self.book.metadata.title or "").strip()
+        if not source:
+            return None
+        manual = self.memory.get(TranslationMemory.manual_key(source, self.src.code, self.tgt.code, "title"))
+        if manual:
+            return manual
+        cached = self.memory.get(self._title_key(source))
+        if cached and self._validate(self._title_segment(source), cached) is None:
+            return cached
         return None
 
     def _write_report(self, output_path: Path) -> None:
@@ -405,32 +635,132 @@ class TranslationJob:
 
     # ------------------------------------------------------------ documents
     def _translate_document(self, doc: _Doc) -> None:
-        pending: list[Segment] = []
-        for seg in doc.document.segments:
-            manual = self.memory.get(TranslationMemory.manual_key(seg.source, self.src.code, self.tgt.code))
-            if manual is not None:  # corretto a mano nell'editor: vale per ogni modello, senza controlli
-                self._manual.add(id(seg))
-                self._apply(doc, seg, manual, from_cache=True)
-                continue
-            cached = self.memory.get(self._tm_key(seg))
-            if cached is not None and self._validate(seg, cached) is None:
-                self._apply(doc, seg, cached, from_cache=True)
-                continue
-            pending.append(seg)
+        """Traduce il documento a lotti.
+
+        La memoria si consulta lotto per lotto (non tutta all'inizio): un segmento identico a uno appena
+        tradotto riusa quel testo, in un'esecuzione continua come dopo una sospensione. Così riprendere
+        un libro dà lo stesso risultato che si sarebbe ottenuto senza interruzioni."""
         self._current_href = doc.href
-        for batch in self._make_batches(pending):
-            self._wait_if_paused()
+        pos = 0
+        while True:
+            batch, first, pos = self._next_batch(doc, pos)
+            if not batch:
+                return
+            self._wait_if_paused(boundary=True)
+            self._set_previous(doc, first)
             self._translate_batch(doc, batch, depth=0)
 
-    def _tm_key(self, seg: Segment) -> str:
+    def _resolve_cached(self, doc: _Doc, seg: Segment, report: bool = True) -> bool:
+        """Applica il segmento dalla memoria (correzione manuale o traduzione valida): True se non serve il modello."""
+        manual = self.memory.get(TranslationMemory.manual_key(seg.source, self.src.code, self.tgt.code))
+        if manual is not None:  # corretto a mano nell'editor: vale per ogni modello, senza controlli
+            self._manual.add(id(seg))
+            self._apply(doc, seg, manual, from_cache=True)
+            return True
+        cached = self.memory.get(self._tm_key(seg))
+        if cached is None or self._validate(seg, cached) is not None:
+            return False
+        self._apply(doc, seg, cached, from_cache=True)
+        if report:
+            # accettata in un'esecuzione precedente nonostante il glossario (versione migliore tra i tentativi):
+            # la segnalazione non è nella memoria, quindi la si ricostruisce
+            missing = self._glossary_missing(seg, cached)
+            if missing:
+                self.issues.append(self._seg_issue(doc, seg, cached, t("glossario non rispettato: {terms}",
+                                                                      terms=", ".join(g.source for g in missing))))
+        return True
+
+    def apply_memory(self) -> list[tuple[str, int, int]]:
+        """Applica ai documenti tutto ciò che è già in memoria, senza chiamare il modello (anteprima parziale).
+
+        Restituisce (href, segmenti tradotti, segmenti totali) per ogni documento con testo."""
+        out: list[tuple[str, int, int]] = []
+        for doc in self.docs:
+            segments = doc.document.segments
+            done = sum(1 for seg in segments if self._resolve_cached(doc, seg, report=False))
+            out.append((doc.href, done, len(segments)))
+        return out
+
+    def _batch_limits(self) -> tuple[int, int]:
+        """(token sorgente massimi, segmenti massimi) di un lotto."""
+        cap = self.settings.batch_tokens or BATCH_CAP.get(self.settings.quality, 900)
+        limit = max(120, min(cap, self._input_limit()))
+        max_n = 1 if self.prompt_format == "translategemma" else MAX_SEGMENTS.get(self.settings.quality, 25)
+        return limit, max_n
+
+    def _next_batch(self, doc: _Doc, start: int) -> tuple[list[Segment], int, int]:
+        """Prossimo lotto da tradurre a partire dal segmento ``start``: (lotto, indice del primo segmento, posizione
+        successiva). I segmenti già in memoria incontrati lungo la strada vengono applicati subito."""
+        limit, max_n = self._batch_limits()
+        segments = doc.document.segments
+        batch: list[Segment] = []
+        first = start
+        size = 0
+        pos = start
+        while pos < len(segments):
+            seg = segments[pos]
+            if self._resolve_cached(doc, seg):
+                pos += 1
+                continue
+            tok = estimate_tokens(seg.source)
+            if batch and (size + tok > limit or len(batch) >= max_n):
+                break
+            if batch and self._pov.get(id(seg)) != self._pov.get(id(batch[0])):
+                break  # cambio di narratore: un lotto ha un solo punto di vista
+            if not batch:
+                first = pos
+            batch.append(seg)
+            size += tok
+            pos += 1
+        return batch, first, pos
+
+    def _set_previous(self, doc: _Doc, first: int) -> None:
+        """Contesto dei paragrafi precedenti: gli ultimi 3 che precedono il lotto nel documento (già tradotti o presi
+        dalla memoria), non quelli accettati per ultimi. Dipende solo dal testo, quindi è uguale dopo una ripresa."""
+        segments = doc.document.segments
+        texts = [self._applied.get(id(s)) for s in segments[max(0, first - 3):first]]
+        self._previous = [strip_tags(x) for x in texts if x is not None]
+
+    def _tm_extra(self, seg: Segment) -> str:
         # La firma dei termini di glossario presenti nel segmento fa parte della chiave:
         # cambiando il glossario vengono ritradotti solo i segmenti che contengono i termini cambiati.
         sig = self._sig_cache.get(seg.source)
         if sig is None:
             sig = self.glossary.signature(seg.plain)
             self._sig_cache[seg.source] = sig
-        quality = self.settings.quality + (f"|g:{sig}" if sig else "")
-        return TranslationMemory.key(seg.source, self.src.code, self.tgt.code, self.model_id, quality)
+        extra = self.settings.quality + (f"|g:{sig}" if sig else "")
+        pov = self._pov.get(id(seg))
+        if pov is not None:
+            # stesso testo, narratore diverso (o genere corretto dopo): traduzione diversa
+            extra += f"|pov:{pov.name.casefold()}:{pov.gender}"
+        if self._honorifics == "adapt" and has_honorifics(self.src.english, seg.plain):
+            extra += "|hon:adapt"  # solo i segmenti con onorifici cambiano chiave: il resto della memoria resta valido
+        return extra
+
+    @property
+    def _honorifics(self) -> str:
+        """Politica sugli onorifici del libro (contesto della storia): "keep" o "adapt"."""
+        return self.honorifics
+
+    def _tm_key(self, seg: Segment) -> str:
+        return TranslationMemory.key(seg.source, self.src.code, self.tgt.code, self.model_id, self._tm_extra(seg))
+
+    def _review_marker(self, seg: Segment) -> tuple[str, str] | None:
+        """Esito salvato della revisione mirata di questo segmento: (bozza, testo finale) oppure None."""
+        raw = self.memory.get(TranslationMemory.key(seg.source, self.src.code, self.tgt.code, self.model_id,
+                                                    "spellrev|" + self._tm_extra(seg)))
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+            return str(data["draft"]), str(data["text"])
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def _save_review_marker(self, seg: Segment, draft: str, text: str) -> None:
+        key = TranslationMemory.key(seg.source, self.src.code, self.tgt.code, self.model_id, "spellrev|" + self._tm_extra(seg))
+        self.memory.put(key, seg.source, json.dumps({"draft": draft, "text": text}, ensure_ascii=False), MARKER,
+                        self.src.code, self.tgt.code, self.book_key)
 
     def _glossary_missing(self, seg: Segment, text: str) -> list[GlossaryTerm]:
         return self.glossary.missing_in(seg.plain, strip_tags(text))
@@ -451,6 +781,7 @@ class TranslationJob:
         tries = 0 if self.prompt_format == "translategemma" else max(1, self.settings.max_retries)
         for attempt in range(tries):
             self._wait_if_paused()
+            self._retries += 1
             try:
                 text = self._request([seg], temperature=min(0.8, self.settings.temperature + 0.1 * attempt), hint=hint).get(1)
             except _STOP:
@@ -485,24 +816,6 @@ class TranslationJob:
     @staticmethod
     def _expected_output(src_tokens: int, n: int) -> int:
         return int(src_tokens * 2.0 + 30 * n + 200)
-
-    def _make_batches(self, segments: list[Segment]) -> list[list[Segment]]:
-        cap = self.settings.batch_tokens or BATCH_CAP.get(self.settings.quality, 900)
-        limit = max(120, min(cap, self._input_limit()))
-        max_n = 1 if self.prompt_format == "translategemma" else MAX_SEGMENTS.get(self.settings.quality, 25)
-        batches: list[list[Segment]] = []
-        current: list[Segment] = []
-        size = 0
-        for seg in segments:
-            tok = estimate_tokens(seg.source)
-            if current and (size + tok > limit or len(current) >= max_n):
-                batches.append(current)
-                current, size = [], 0
-            current.append(seg)
-            size += tok
-        if current:
-            batches.append(current)
-        return batches
 
     # --------------------------------------------------------------- batches
     def _translate_batch(self, doc: _Doc, batch: list[Segment], depth: int) -> None:
@@ -587,11 +900,11 @@ class TranslationJob:
             return self._request_translategemma(batch, temperature)
         # "\n\n": un termine del glossario non deve combaciare a cavallo tra due segmenti
         text_all = "\n\n".join(s.plain for s in batch)
-        story_block = self.story.render(text_all, self.tgt.english) if self.story else ""
+        story_block = self._story_block(text_all, batch[0] if batch else None)
         terms = self.glossary.find_in(text_all)
         sys_prompt = system_prompt(
             self.src.english, self.tgt.english, self.settings.quality, story_block, terms, self.settings.custom_instructions,
-            source_text=text_all,
+            source_text=text_all, honorifics=self._honorifics,
         )
         if hint:
             sys_prompt += "\n\nIMPORTANT: " + hint
@@ -676,7 +989,8 @@ class TranslationJob:
         text_all = "\n\n".join(s.plain for s in batch)
         terms = self.glossary.find_in(text_all)
         system = review_system_prompt(
-            self.src.english, self.tgt.english, story_block, terms, self.settings.custom_instructions, source_text=text_all
+            self.src.english, self.tgt.english, story_block, terms, self.settings.custom_instructions, source_text=text_all,
+            honorifics=self._honorifics,
         )
         messages = [
             {"role": "system", "content": system},
@@ -735,27 +1049,59 @@ class TranslationJob:
         """Controllo ortografico a fine libro; con la revisione mirata, nuova richiesta solo per i segmenti sospetti.
 
         Si fa a libro finito perché le parole ripetute in tutto il libro (es. «magicologia») sono termini
-        voluti, non refusi: senza il conteggio sull'intero testo diventerebbero falsi allarmi."""
+        voluti, non refusi: senza il conteggio sull'intero testo diventerebbero falsi allarmi.
+
+        Riprendibile: l'esito di ogni revisione mirata (bozza → testo finale) è salvato nella memoria. Dopo una
+        sospensione o un nuovo avvio i segmenti già rivisti non vengono richiesti di nuovo, e le parole
+        «frequenti» e i segmenti sospetti si calcolano sulle bozze originali: stesso risultato di una corsa continua."""
         self._emit(t("Controllo ortografico…"))
+        targeted = self.settings.review_flagged and self.prompt_format != "translategemma"
         pages = [d for d in self.docs if not d.is_ncx]
-        texts = [self._applied[id(s)] for d in pages for s in d.document.segments if id(s) in self._applied]
-        frequent = frequent_words(texts)
+        # testo di ogni segmento prima della revisione mirata (dopo una ripresa la memoria contiene già la versione rivista)
+        before: dict[int, str] = {}
+        markers: dict[int, tuple[str, str]] = {}
+        drafts: dict[int, str] = {}  # id segmento → bozza, per i segmenti già rivistati (anche manuali/non tradotti)
+        for d in pages:
+            for seg in d.document.segments:
+                text = self._applied.get(id(seg))
+                if text is None:
+                    continue
+                marker = self._review_marker(seg) if targeted else None
+                if marker is not None and text in marker:
+                    drafts[id(seg)] = marker[0]
+                    if text is not seg.source and id(seg) not in self._manual:
+                        markers[id(seg)] = marker
+                if text is seg.source or id(seg) in self._manual:
+                    continue
+                before[id(seg)] = drafts.get(id(seg), text)
+        # parole «frequenti»: su tutti i testi applicati (come nella 1.1.0), con le bozze al posto delle versioni
+        # già rivistate; manuali e non tradotti contano qui ma non sono segmenti da controllare
+        frequent = frequent_words([drafts.get(k, v) for k, v in self._applied.items()])
         allowed = self._spelling_allowed()
         flagged: list[tuple[_Doc, Segment, str, list[str]]] = []
         for d in pages:
             for seg in d.document.segments:
-                text = self._applied.get(id(seg))
-                if text is None or text is seg.source or id(seg) in self._manual:
+                text = before.get(id(seg))
+                if text is None:
                     continue
                 words = self._suspicious(seg, text, frequent, allowed)
                 if words:
                     flagged.append((d, seg, text, words))
-        targeted = self.settings.review_flagged and self.prompt_format != "translategemma"
         for n, (d, seg, text, words) in enumerate(flagged, start=1):
             if targeted:
-                self._wait_if_paused()
-                self._emit(t("Revisione mirata {n}/{total}…", n=n, total=len(flagged)))
-                text, words = self._targeted_review(d, seg, text, words, frequent, allowed)
+                marker = markers.get(id(seg)) or self._review_marker(seg)  # anche da un duplicato rivisto poco fa
+                if marker is not None and marker[0] == text:
+                    final = marker[1]
+                    if self._applied.get(id(seg)) != final:
+                        self._applied[id(seg)] = final
+                        d.document.apply(seg, final)
+                    if final != text:
+                        words = self._suspicious(seg, final, frequent, allowed)
+                    text = final
+                else:
+                    self._wait_if_paused(boundary=True)
+                    self._emit(t("Revisione mirata {n}/{total}…", n=n, total=len(flagged)))
+                    text, words = self._targeted_review(d, seg, text, words, frequent, allowed)
             if words:
                 self.issues.append(self._seg_issue(d, seg, text, t("possibili parole inesistenti: {words}",
                                                                    words=", ".join(words))))
@@ -763,8 +1109,11 @@ class TranslationJob:
     def _targeted_review(
         self, doc: _Doc, seg: Segment, draft: str, words: list[str], frequent: set[str], allowed: list[str]
     ) -> tuple[str, list[str]]:
-        """Seconda passata con il modello su un solo segmento, indicando le parole sospette."""
-        story_block = self.story.render(seg.plain, self.tgt.english) if self.story else ""
+        """Seconda passata con il modello su un solo segmento, indicando le parole sospette.
+
+        Un esito definitivo (rivisto o lasciato com'è) viene ricordato nella memoria; un errore del modello no,
+        così alla ripresa si riprova."""
+        story_block = self._story_block(seg.plain, seg)
         try:
             reviewed = self._review([seg], {1: draft}, story_block, hint=targeted_review_hint(words)).get(1, draft)
         except _STOP:
@@ -772,14 +1121,17 @@ class TranslationJob:
         except LLMError:
             return draft, words
         if reviewed == draft:
+            self._save_review_marker(seg, draft, draft)
             return draft, words
         still = self._suspicious(seg, reviewed, frequent, allowed)
         if len(still) >= len(words):
+            self._save_review_marker(seg, draft, draft)
             return draft, words
         self.memory.put(self._tm_key(seg), seg.source, reviewed, self.model_id, self.src.code, self.tgt.code, self.book_key)
         text = normalize(reviewed, self.typography, seg.source) if self.typography is not None else reviewed
         self._applied[id(seg)] = text
         doc.document.apply(seg, text)
+        self._save_review_marker(seg, draft, text)
         return text, still
 
     def _retry_single(self, doc: _Doc, seg: Segment, last_error: str) -> None:
@@ -787,6 +1139,7 @@ class TranslationJob:
         reason = last_error or t("risposta non valida")
         for attempt in range(max(1, self.settings.max_retries)):
             self._wait_if_paused()
+            self._retries += 1
             hint = "Return exactly one segment. Keep every tag like <t1>…</t1> and <x1/> from the source, translated text inside." if seg.refs else ""
             try:
                 results = self._request([seg], temperature=min(0.8, self.settings.temperature + 0.15 * (attempt + 1)), hint=hint)
@@ -847,7 +1200,13 @@ class TranslationJob:
         failed: list[str] = []
         for chunk in chunks:
             fake = Segment(seg_id=seg.seg_id + "~", doc=seg.doc, source=chunk, element=seg.element)
-            text, problem = self._translate_piece(fake)
+            pov = self._pov.get(id(seg))
+            if pov is not None:
+                self._pov[id(fake)] = pov
+            try:
+                text, problem = self._translate_piece(fake)
+            finally:
+                self._pov.pop(id(fake), None)
             if text is None:
                 failed.append(problem or t("risposta non valida"))
                 out_parts.append(chunk)
@@ -871,6 +1230,7 @@ class TranslationJob:
         for attempt in range(max(1, self.settings.max_retries)):
             self._wait_if_paused()
             temp = None if attempt == 0 else min(0.8, self.settings.temperature + 0.15 * attempt)
+            self._retries += attempt > 0
             try:
                 text = self._request([piece], temperature=temp).get(1)
             except _STOP:
@@ -893,6 +1253,7 @@ class TranslationJob:
 
     def translate_one(self, seg: Segment) -> tuple[str | None, str | None]:
         """Ritraduce un solo segmento (editor delle correzioni): (testo, problema)."""
+        self._adopt_pov(seg)
         last = t("nessuna risposta utilizzabile")
         for attempt in range(max(1, self.settings.max_retries)):
             temp = None if attempt == 0 else min(0.8, self.settings.temperature + 0.15 * attempt)
@@ -983,6 +1344,7 @@ class TranslationJob:
         if warnings and not from_cache:
             log.debug("Avvisi ricostruzione %s: %s", seg.seg_id, warnings)
         self._done += 1
+        self._words_done += len(seg.plain.split())
         if from_cache:
             self._cached += 1
         plain = strip_tags(text)
@@ -1012,6 +1374,7 @@ class TranslationJob:
                 log.warning("Server non raggiungibile (%s): nuovo giro di tentativi tra %.0fs", exc, self.CONNECTION_PAUSE)
                 self._emit(t("Server non raggiungibile, nuovo tentativo tra {s} s…", s=int(self.CONNECTION_PAUSE)))
                 interruptible_wait(self.CONNECTION_PAUSE, self.cancel_event)
+                self._retries += 1
                 continue
             except (LLMCancelled, LLMTruncated, LLMContextError, LLMFatalError):
                 raise
@@ -1047,33 +1410,107 @@ class TranslationJob:
 
         start = time.monotonic()
         text = ""
+        self._requests += 1
         try:
             text = self.client.chat(messages, params, cancel=self.cancel_event, on_token=on_token)
+        except LLMCancelled:
+            raise
+        except Exception:
+            self._failed_requests += 1
+            raise
         finally:
             dt = time.monotonic() - start
             tokens = counted[0] if counted[0] > 1 else estimate_tokens(text)
             self._gen_tokens += tokens
             self._gen_seconds += dt
+        if tokens > 0 and dt > 0:
+            self._recent = (*self._recent[-(RECENT_REQUESTS - 1):], (tokens, dt))
         if log.isEnabledFor(logging.DEBUG):
             log.debug("Risposta LLM (%s token in %.1fs)", tokens, dt)
         return text
 
-    def _wait_if_paused(self) -> None:
+    def request_suspend(self) -> None:
+        """Chiede la sospensione: il lotto in corso termina, poi il job si ferma con ``JobResult.suspended``."""
+        self.suspend_event.set()
+
+    def _wait_if_paused(self, boundary: bool = False) -> None:
+        """Punto di controllo di annullamento, pausa e sospensione.
+
+        ``boundary=True`` è un confine tra due lotti (o tra due revisioni mirate): lì una sospensione richiesta ferma
+        il job, anche se era in pausa. Negli altri punti (nuovi tentativi dentro un lotto) la pausa attende ma la
+        sospensione no: il lotto in corso finisce sempre e i suoi segmenti validati finiscono in memoria."""
         if self.cancel_event.is_set():
             raise LLMCancelled("Annullato")
-        if self.pause_event.is_set():
-            self._emit(t("In pausa"))
+        if boundary and self.suspend_event.is_set():
+            raise JobSuspended("Sospeso")
+        if not self.pause_event.is_set():
+            return
+        self._emit(t("In pausa"))
+        total, _ = self._pause
+        since = time.monotonic()
+        self._pause = (total, since)
+        try:
             while self.pause_event.is_set():
                 if self.cancel_event.is_set():
                     raise LLMCancelled("Annullato")
+                if self.suspend_event.is_set():
+                    if boundary:
+                        raise JobSuspended("Sospeso")
+                    break  # a metà lotto: la pausa cade, il lotto finisce e si sospende al confine successivo
                 time.sleep(0.2)
+        finally:
+            self._pause = (total + time.monotonic() - since, None)
+
+    @property
+    def active_seconds(self) -> float:
+        """Secondi di lavoro effettivo dall'inizio di run(), escluse le pause (si ferma a fine job)."""
+        started = self._started
+        if not started:
+            return 0.0
+        end = self._ended or time.monotonic()
+        total, since = self._pause
+        paused = total + (end - since if since is not None else 0.0)
+        return max(0.0, end - started - paused)
+
+    def stats(self) -> JobStats:
+        """Istantanea dell'andamento; chiamabile da qualunque thread (solo letture di numeri)."""
+        active = self.active_seconds
+        done, total, cached = self._done, self._total, self._cached
+        translated = max(0, done - cached)
+        recent = self._recent
+        recent_time = sum(dt for _, dt in recent)
+        gen_seconds = self._gen_seconds
+        per_min = translated / active * 60 if translated and active > 0 else 0.0
+        eta = (active / translated * (total - done)) if translated > 3 and total > done else 0.0
+        return JobStats(
+            done=done,
+            total=total,
+            cached=cached,
+            translated_now=translated,
+            words_done=self._words_done,
+            gen_tokens=self._gen_tokens,
+            gen_seconds=gen_seconds,
+            avg_tokens_per_s=self._gen_tokens / gen_seconds if gen_seconds > 0 else 0.0,
+            recent_tokens_per_s=sum(n for n, _ in recent) / recent_time if recent_time > 0 else 0.0,
+            requests=self._requests,
+            failed_requests=self._failed_requests,
+            retries=self._retries,
+            segments_per_min=per_min,
+            eta_seconds=eta,
+            active_seconds=active,
+            paused=self._pause[1] is not None,
+            suspended=self._suspended,
+            doc_index=self._doc_index,
+            doc_count=len(self.docs),
+            current_doc=self._current_doc,
+        )
 
     def _emit(self, status: str, src: str = "", tgt: str = "") -> None:
         if self.on_progress is None:
             return
         tps = self._gen_tokens / self._gen_seconds if self._gen_seconds > 0 else 0.0
         translated_now = self._done - self._cached
-        elapsed = time.monotonic() - self._started if self._started else 0.0
+        elapsed = self.active_seconds  # senza le pause: l'ora stimata non si allunga mentre il job aspetta
         remaining = self._total - self._done
         eta = (elapsed / translated_now * remaining) if translated_now > 3 else 0.0
         self.on_progress(

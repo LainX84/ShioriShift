@@ -43,8 +43,11 @@ def at_sentence_start(text: str, pos: int) -> bool:
     return not before or before[-1] in _SENTENCE_END or before.endswith("\n")
 
 
-def term_pattern(source: str) -> re.Pattern[str]:
+def term_pattern(source: str, match_case: bool = False) -> re.Pattern[str]:
     """Espressione che trova ``source`` nel testo.
+
+    * ``match_case``: maiuscole e minuscole devono essere identiche a ``source`` («Senior» come appellativo,
+      ma non «my senior» o «a third-year senior»).
 
     * Termini con caratteri CJK: sottostringa, senza confini di parola (\\w comprende kanji e kana).
     * Altri termini: parola intera, con eventuale plurale/genitivo inglese (mana != manage) e
@@ -62,7 +65,10 @@ def term_pattern(source: str) -> re.Pattern[str]:
     first = source[0]
     # Solo i nomi che sono anche parole comuni («Will», «Rose», «Hope») richiedono la maiuscola nel testo:
     # per gli altri termini («Mana», «Magic Stone») si accetta anche il minuscolo, come prima.
-    if first.isupper() and " " not in source and source.casefold() in COMMON_WORD_NAMES:
+    if match_case:
+        body = words
+        flags = 0
+    elif first.isupper() and " " not in source and source.casefold() in COMMON_WORD_NAMES:
         head = re.escape(first)
         rest = words[len(head):]
         body = f"{head}(?i:{rest})" if rest else head
@@ -98,6 +104,7 @@ class GlossaryTerm:
     target: str
     locked: bool = True
     note: str = ""
+    match_case: bool = False  # maiuscole e minuscole identiche («Senior» sì, «senior» no)
 
     @property
     def keep_unchanged(self) -> bool:
@@ -114,10 +121,15 @@ class Glossary:
         unique: dict[str, GlossaryTerm] = {}
         for t in terms:
             if t.source.strip() and t.target.strip():
-                unique[t.source.strip().casefold()] = GlossaryTerm(t.source.strip(), t.target.strip(), t.locked, t.note)
-        self.terms = sorted(unique.values(), key=lambda t: t.source.casefold())
-        # prima i termini più lunghi: «Mana Stone» copre il «Mana» contenuto
-        self._patterns = [(term_pattern(t.source), t) for t in sorted(self.terms, key=lambda t: len(t.source), reverse=True)]
+                src = t.source.strip()
+                # con le maiuscole esatte «Senior» e «senior» sono due termini diversi
+                key = src if t.match_case else src.casefold()
+                unique[key] = GlossaryTerm(src, t.target.strip(), t.locked, t.note, t.match_case)
+        self.terms = sorted(unique.values(), key=lambda t: (t.source.casefold(), t.source))
+        # prima i termini più lunghi: «Mana Stone» copre il «Mana» contenuto; a parità di lunghezza prima quelli
+        # con le maiuscole esatte, più specifici
+        ordered = sorted(self.terms, key=lambda t: (len(t.source), t.match_case), reverse=True)
+        self._patterns = [(term_pattern(t.source, t.match_case), t) for t in ordered]
 
     def merged(self, other: Glossary) -> Glossary:
         """Nuovo glossario dove i termini di ``other`` hanno la precedenza."""
@@ -146,7 +158,8 @@ class Glossary:
 
         Entra nella chiave della memoria di traduzione: se un termine cambia, vengono ritradotti
         solo i segmenti che lo contengono, gli altri restano in memoria."""
-        terms = sorted(f"{g.source.casefold()}={g.target}" for g in self.find_in(text) if g.locked)
+        terms = sorted(f"{g.source if g.match_case else g.source.casefold()}={g.target}"
+                       for g in self.find_in(text) if g.locked)
         if not terms:
             return ""
         return hashlib.sha1("\n".join(terms).encode("utf-8")).hexdigest()[:10]
@@ -184,6 +197,7 @@ class Glossary:
                         target=str(item.get("target", "")),
                         locked=bool(item.get("locked", True)),
                         note=str(item.get("note", item.get("description", ""))),
+                        match_case=bool(item.get("match_case", False)),
                     )
                 )
         return cls(terms)

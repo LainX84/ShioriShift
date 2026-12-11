@@ -10,6 +10,7 @@ import time
 
 PROMPT_VERSION = "v2.0"
 MANUAL = "manual"  # "modello" delle correzioni fatte a mano nell'editor
+MARKER = "marker"  # "modello" delle righe di servizio del job (es. esito della revisione mirata): non sono traduzioni
 
 
 class TranslationMemory:
@@ -51,7 +52,14 @@ class TranslationMemory:
 
     def count_for_book(self, book: str) -> int:
         with self._lock:
-            return int(self._conn.execute("SELECT COUNT(*) FROM tm WHERE book=?", (book,)).fetchone()[0])
+            return int(self._conn.execute("SELECT COUNT(*) FROM tm WHERE book=? AND model!=?", (book, MARKER)).fetchone()[0])
+
+    def rename_book(self, old: str, new: str) -> int:
+        """Assegna a ``new`` le righe di ``old`` (passaggio alla chiave del libro con l'impronta). Righe spostate."""
+        with self._lock:
+            cur = self._conn.execute("UPDATE tm SET book=? WHERE book=?", (new, old))
+            self._conn.commit()
+            return cur.rowcount
 
     def clear_book(self, book: str) -> None:
         with self._lock:

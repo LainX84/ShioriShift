@@ -19,18 +19,24 @@ import shutil
 import stat
 import sys
 import threading
+import time
 import zipfile
 import tarfile
 
 import requests
 
 from app.i18n import t
+from app.llm.remote import ollama_version
 from app.models.hardware import HardwareInfo
 from app.paths import runtime_dir
+from app.updates import CHECK_INTERVAL, USER_AGENT, is_newer, parse_version
 
 log = logging.getLogger(__name__)
 
 RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15"
+LLAMACPP_RELEASES_URL = "https://github.com/ggml-org/llama.cpp/releases"
+OLLAMA_LATEST_API = "https://api.github.com/repos/ollama/ollama/releases/latest"
+OLLAMA_RELEASES_URL = "https://github.com/ollama/ollama/releases/latest"
 EXE = "llama-server.exe" if sys.platform == "win32" else "llama-server"
 
 
@@ -87,9 +93,19 @@ def _version_tuple(text: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", text)[:2]) or (0,)
 
 
+def _github_headers() -> dict[str, str]:
+    return {"Accept": "application/vnd.github+json", "User-Agent": USER_AGENT, "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def _check_rate_limit(resp: requests.Response) -> None:
+    if getattr(resp, "status_code", 200) in (403, 429):
+        raise RuntimeInstallError(t("Limite di richieste a GitHub raggiunto: riprova più tardi."))
+
+
 def choose_asset(hw: HardwareInfo, prefer: str = "auto") -> RuntimeAsset:
     try:
-        resp = requests.get(RELEASES_API, timeout=20, headers={"Accept": "application/vnd.github+json"})
+        resp = requests.get(RELEASES_API, timeout=20, headers=_github_headers())
+        _check_rate_limit(resp)
         resp.raise_for_status()
         releases = resp.json()
     except requests.RequestException as exc:
@@ -243,6 +259,92 @@ def extract_archive(archive: Path, target: Path) -> None:
         raise RuntimeInstallError(t("Archivio llama.cpp danneggiato ({name}): {exc}", name=archive.name, exc=exc)) from exc
     except OSError as exc:
         raise RuntimeInstallError(t("Estrazione di llama.cpp non riuscita: {exc}", exc=exc)) from exc
+
+
+# --------------------------------------------------------- aggiornamenti
+@dataclass(slots=True)
+class EngineUpdate:
+    """Esito del controllo di un motore. ``installed``/``latest`` sono testi da mostrare (es.
+    «b6000 (cuda)», «0.12.3»); vuoto = non rilevato. ``url`` è la pagina delle release."""
+
+    kind: str  # "llama.cpp" | "ollama"
+    installed: str
+    latest: str
+    available: bool
+    message: str = ""
+    url: str = ""
+
+
+def update_due(last: float, now: float | None = None, interval: float = CHECK_INTERVAL) -> bool:
+    """True se è passato abbastanza dall'ultimo controllo (24 h; vero anche se ``last`` è 0 o nel futuro)."""
+    now = time.time() if now is None else now
+    return last <= 0 or now - last >= interval or now < last
+
+
+def _build_number(tag: str) -> int | None:
+    m = re.search(r"\d+", tag or "")
+    return int(m.group(0)) if m else None
+
+
+def _split_installed(text: str) -> tuple[str, str]:
+    """«b6000 (cuda)» → («b6000», «cuda»)."""
+    m = re.match(r"^\s*(\S+)\s*(?:\((\w+)\))?", text or "")
+    return (m.group(1), m.group(2) or "") if m else ("", "")
+
+
+def check_runtime_update(hw: HardwareInfo, prefer: str = "auto") -> EngineUpdate:
+    """Confronta la build di llama.cpp installata da ShioriShift con l'ultima adatta all'hardware.
+
+    Si cerca l'ultima build dello STESSO backend di quella installata (es. resta su Vulkan anche se ora
+    sarebbe adatta CUDA: il cambio di backend resta una scelta dell'utente in «Installa llama.cpp»).
+    Se llama.cpp non è stato installato da ShioriShift (nessun file VERSION: percorso personalizzato o
+    llama-server nel PATH) la versione è sconosciuta e non si propone nulla, senza usare la rete.
+    Per aggiornare: ``install_runtime`` (scarica la build nuova e rimuove le vecchie); il motore integrato
+    va fermato prima. Solleva ``RuntimeInstallError`` se GitHub non risponde (rete, limite di richieste)."""
+    text = installed_tag()
+    if not text:
+        msg = (t("llama.cpp non è stato installato da ShioriShift: versione sconosciuta.")
+               if installed_server() else t("llama.cpp non è installato."))
+        return EngineUpdate("llama.cpp", "", "", False, msg, LLAMACPP_RELEASES_URL)
+    tag, backend = _split_installed(text)
+    asset = choose_asset(hw, backend if backend in ("cuda", "vulkan", "cpu", "metal") and prefer == "auto" else prefer)
+    latest = f"{asset.tag} ({asset.backend})"
+    have, new = _build_number(tag), _build_number(asset.tag)
+    available = new > have if (have is not None and new is not None) else asset.tag != tag
+    msg = (t("È disponibile llama.cpp {latest} (installata: {installed}).", latest=latest, installed=text) if available
+           else t("llama.cpp è aggiornato ({installed}).", installed=text))
+    return EngineUpdate("llama.cpp", text, latest, available, msg, LLAMACPP_RELEASES_URL)
+
+
+def check_ollama_update(url: str, session: requests.Session | None = None, timeout: float = 10.0) -> EngineUpdate:
+    """Versione di Ollama in esecuzione (``/api/version``) contro l'ultima release GitHub ``ollama/ollama``.
+
+    Ollama non si aggiorna da ShioriShift: si segnala soltanto (``EngineUpdate.url`` = pagina download).
+    Ollama spento → ``installed=""``, ``available=False`` senza usare la rete. Solleva
+    ``RuntimeInstallError`` se GitHub non risponde."""
+    http = session or requests.Session()
+    installed = ollama_version(url, http)
+    if not installed:
+        return EngineUpdate("ollama", "", "", False, t("Ollama non raggiungibile su {url}.", url=url), OLLAMA_RELEASES_URL)
+    try:
+        resp = http.get(OLLAMA_LATEST_API, headers=_github_headers(), timeout=timeout)
+    except requests.RequestException as exc:
+        raise RuntimeInstallError(t("GitHub non raggiungibile: {error}", error=exc)) from exc
+    _check_rate_limit(resp)
+    if resp.status_code != 200:
+        raise RuntimeInstallError(t("Risposta inattesa da GitHub (HTTP {code}).", code=resp.status_code))
+    try:
+        tag = str(resp.json().get("tag_name") or "")
+    except (ValueError, AttributeError) as exc:
+        raise RuntimeInstallError(t("Risposta di GitHub non valida.")) from exc
+    parsed = parse_version(tag)
+    if parsed is None:
+        raise RuntimeInstallError(t("Risposta di GitHub non valida."))
+    latest = str(parsed)
+    available = is_newer(latest, installed)
+    msg = (t("È disponibile Ollama {latest} (in uso: {installed}).", latest=latest, installed=installed) if available
+           else t("Ollama è aggiornato ({installed}).", installed=installed))
+    return EngineUpdate("ollama", installed, latest, available, msg, OLLAMA_RELEASES_URL)
 
 
 def ensure_executable_env() -> dict[str, str]:

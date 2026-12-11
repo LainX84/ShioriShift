@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 import threading
 import time
 
 from PySide6.QtCore import QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QBrush, QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -25,15 +26,70 @@ from PySide6.QtWidgets import (
 )
 
 from app.gui.state import AppState
+from app.gui.theme import color
 from app.i18n import t
-from app.gui.widgets import Banner, Card, Page, StatTile, button, fmt_int, human_size, label, pill, run_task
+from app.gui.widgets import Banner, Card, Page, StatTile, button, fmt_int, human_size, label, pill, restyle, run_task
 from app.models.catalog import FitResult, find_catalog_model, recommend, speed_category
 from app.models.benchmark import BenchResult
 from app.models.hardware import detect_hardware
 from app.models.hub import HuggingFaceHub, LocalModel, RemoteFile, import_model, scan_local_models
-from app.models.runtime import install_runtime, installed_server, installed_tag
+from app.models.model_updates import (
+    NOT_FROM_HF,
+    UNKNOWN,
+    UP_TO_DATE,
+    UPDATE_AVAILABLE,
+    ModelUpdate,
+    check_model_updates,
+    update_model,
+)
+from app.models.runtime import (
+    EngineUpdate,
+    check_ollama_update,
+    check_runtime_update,
+    install_runtime,
+    installed_server,
+    installed_tag,
+    update_due,
+)
 
 log = logging.getLogger(__name__)
+
+
+@dataclass
+class UpdateCache:
+    """Ultimi esiti dei controlli di aggiornamento (condivisi tra pagina e finestra; vivono quanto lo stato)."""
+
+    models: dict[str, ModelUpdate] = field(default_factory=dict)  # per percorso del primo file
+    llama: EngineUpdate | None = None
+    ollama: EngineUpdate | None = None
+
+    def attention(self) -> int:
+        """Quante cose richiedono attenzione (modelli con aggiornamento, motori con versione nuova)."""
+        n = sum(1 for u in self.models.values() if u.status == UPDATE_AVAILABLE)
+        return n + sum(1 for e in (self.llama, self.ollama) if e is not None and e.available)
+
+
+def update_cache(state: AppState) -> UpdateCache:
+    cache = getattr(state, "update_cache", None)
+    if not isinstance(cache, UpdateCache):
+        cache = UpdateCache()
+        state.update_cache = cache  # type: ignore[attr-defined]
+    return cache
+
+
+def _theme_name(state: AppState) -> str:
+    from app.main import resolve_theme
+
+    try:
+        return resolve_theme(state.settings.theme)
+    except Exception:  # noqa: BLE001
+        return "dark"
+
+
+def models_check_succeeded(results: list[ModelUpdate]) -> bool:
+    """Un controllo vale come riuscito se non c'era nulla da controllare o almeno un modello ha un esito
+    (altrimenti — tutti «sconosciuto» — la rete era probabilmente assente: si riprova al prossimo avvio)."""
+    return not results or any(u.status != UNKNOWN for u in results)
 
 
 class ModelCard(QFrame):
@@ -102,12 +158,17 @@ class ModelCard(QFrame):
 
 class ModelsPage(Page):
     dl_progress = Signal(object)
+    check_progress = Signal(object)
+    attention_changed = Signal(int)  # elementi con aggiornamento disponibile (per il pallino nella barra laterale)
 
     def __init__(self, state: AppState) -> None:
         super().__init__(t("Modelli"), t("Modelli consigliati per il tuo hardware, scaricabili direttamente da Hugging Face ed eseguiti dal motore integrato."))
         self.state = state
         self._cancel: threading.Event | None = None
         self._local: list[LocalModel] = []
+        self.cache = update_cache(state)
+        self._check_cancel: threading.Event | None = None  # verifica dei modelli in corso
+        self._engine_checking = False
 
         # --- download in corso
         self.dl_card = Card()
@@ -125,6 +186,8 @@ class ModelsPage(Page):
         self.dl_card.hide()
         self.banner = Banner()
         self.add(self.banner)
+        self.update_banner = Banner()  # aggiornamenti disponibili (persistente, a differenza del messaggio sopra)
+        self.add(self.update_banner)
 
         # --- hardware + runtime
         hw_row = QHBoxLayout()
@@ -149,9 +212,14 @@ class ModelsPage(Page):
         self.rt_card = Card(t("Motore llama.cpp"), t("Esegue i modelli GGUF senza Ollama o LM Studio."))
         self.rt_status = label("", "muted", wrap=True)
         self.rt_card.add(self.rt_status)
+        self.rt_update = label("", "muted", wrap=True)
+        self.rt_card.add(self.rt_update)
         rt_buttons = QHBoxLayout()
         self.rt_install = button(t("Installa llama.cpp"), "primary", self.install_runtime)
         rt_buttons.addWidget(self.rt_install)
+        self.rt_check = button(t("Verifica aggiornamenti"), None, lambda: self.check_engine(manual=True),
+                               tooltip=t("Controlla su GitHub se esiste una build di llama.cpp più recente."))
+        rt_buttons.addWidget(self.rt_check)
         rt_buttons.addStretch(1)
         self.rt_card.add_layout(rt_buttons)
         hw_row.addWidget(self.rt_card, 2)
@@ -173,14 +241,24 @@ class ModelsPage(Page):
 
         # --- scaricati
         local = Card(t("Modelli sul computer"), "")
+        self.check_btn = button(t("Verifica aggiornamenti"), None, lambda: self.check_models(),
+                                tooltip=t("Confronta la dimensione dei file con quelli su Hugging Face (rapido)."))
+        self.hash_btn = button(t("Verifica impronta (lenta)"), None, lambda: self.check_models(verify_hash=True),
+                               tooltip=t("Calcola l'impronta SHA-256 dei file e la confronta con Hugging Face: legge tutti i file, può richiedere minuti."))
+        self.check_cancel_btn = button(t("Annulla verifica"), "danger", self.cancel_check)
+        self.check_cancel_btn.hide()
+        local.add_header_widget(self.check_btn)
+        local.add_header_widget(self.hash_btn)
+        local.add_header_widget(self.check_cancel_btn)
         local.add_header_widget(button(t("Importa modello GGUF…"), None, self.add_local_file))
         local.add_header_widget(button(t("Apri cartella"), "ghost", self.open_models_dir))
-        self.local_table = QTableWidget(0, 4)
-        self.local_table.setHorizontalHeaderLabels([t("Modello"), t("Dimensione"), t("Velocità misurata"), ""])
+        self.local_table = QTableWidget(0, 5)
+        self.local_table.setHorizontalHeaderLabels([t("Modello"), t("Dimensione"), t("Velocità misurata"), t("Aggiornamento"), ""])
         self.local_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.local_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.local_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.local_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.local_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.local_table.verticalHeader().hide()
         self.local_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.local_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -212,8 +290,11 @@ class ModelsPage(Page):
 
         self._variants: dict[str, list[RemoteFile]] = {}
         self.dl_progress.connect(self._on_dl_progress)
+        self.check_progress.connect(self._on_check_progress)
         state.hardware_changed.connect(self.refresh_recommendations)
         state.models_changed.connect(self.refresh_local)
+        state.job_changed.connect(self._job_changed)
+        self._refresh_update_banner()
         self.refresh_runtime()
         self.refresh_local()
         self.detect()
@@ -282,6 +363,33 @@ class ModelsPage(Page):
             backend = self.state.hardware.backend.upper() if self.state.hardware else "auto"
             self.rt_status.setText(t("Non installato. Verrà scaricata la build ufficiale per il tuo hardware ({backend}), circa 100-500 MB.", backend=backend))
             self.rt_install.setText(t("Installa llama.cpp"))
+        self._show_engine_update()
+
+    def _show_engine_update(self) -> None:
+        up = self.cache.llama
+        if up is None or not installed_tag():
+            self.rt_update.setText("")
+            self.rt_update.setToolTip("")
+            self.rt_update.hide()
+        elif up.available:
+            self._set_update_role("muted")
+            self.rt_update.setText(t("Ultima disponibile: {latest}", latest=up.latest or "—") + "\n" + up.message)
+            self.rt_update.setToolTip("")
+            self.rt_update.show()
+        else:  # niente da fare: solo un segno discreto, il dettaglio resta nel tooltip
+            self._set_update_role("ok")
+            self.rt_update.setText("✓ " + t("Tutto aggiornato"))
+            self.rt_update.setToolTip(up.message)
+            self.rt_update.show()
+        busy = self.state.translating
+        self.rt_install.setEnabled(not busy)
+        self.rt_install.setToolTip(t("Attendi la fine della traduzione: il motore è in uso.") if busy else "")
+        self.rt_check.setEnabled(not self._engine_checking)
+
+    def _set_update_role(self, role: str) -> None:
+        if self.rt_update.property("role") != role:
+            self.rt_update.setProperty("role", role)
+            restyle(self.rt_update)
 
     def install_runtime(self) -> None:
         if self._cancel is not None:
@@ -316,6 +424,8 @@ class ModelsPage(Page):
             self.local_table.setItem(row, 0, name)
             self.local_table.setItem(row, 1, QTableWidgetItem(human_size(m.size)))
             self.local_table.setItem(row, 2, self._speed_item(self.state.benchmarks.get(m.path.name)))
+            upd = self.cache.models.get(str(m.path))
+            self.local_table.setItem(row, 3, self._update_item(upd))
             cell = QWidget()
             h = QHBoxLayout(cell)
             h.setContentsMargins(4, 2, 4, 2)
@@ -323,13 +433,40 @@ class ModelsPage(Page):
                 h.addWidget(pill(t("In uso"), "success"))
             else:
                 h.addWidget(button(t("Usa"), None, lambda p=m.path: self.use_model(p)))
+            if upd is not None and upd.status == UPDATE_AVAILABLE:
+                up_btn = button(t("Aggiorna"), "primary", lambda p=m.path: self.update_local_model(p),
+                                tooltip=t("Scarica la versione più recente da Hugging Face; il file attuale resta usabile fino alla fine."))
+                up_btn.setEnabled(not self.state.translating)
+                if self.state.translating:
+                    up_btn.setToolTip(t("Attendi la fine della traduzione: il motore è in uso."))
+                h.addWidget(up_btn)
             h.addWidget(button(t("Misura velocità"), None, lambda p=m.path: self.benchmark_model(p),
                                tooltip=t("Carica il modello e misura quanti token al secondo genera sul tuo PC (circa un minuto).")))
             h.addWidget(button(t("Elimina"), "ghost", lambda p=m.path: self.delete_model(p)))
-            self.local_table.setCellWidget(row, 3, cell)
+            self.local_table.setCellWidget(row, 4, cell)
         self.local_table.resizeRowsToContents()
         if self.state.hardware:
             self.refresh_recommendations()
+
+    def _update_item(self, upd: ModelUpdate | None) -> QTableWidgetItem:
+        theme = _theme_name(self.state)
+        if upd is None:
+            item = QTableWidgetItem("—")
+            item.setToolTip(t("Non ancora verificato: premi «Verifica aggiornamenti»."))
+            return item
+        text, key = {
+            UP_TO_DATE: (t("✓ Aggiornato"), "success"),
+            UPDATE_AVAILABLE: (t("⬆ Aggiornamento disponibile"), "warning"),
+            UNKNOWN: (t("? Sconosciuto"), "faint"),
+            NOT_FROM_HF: (t("Non da Hugging Face"), "faint"),
+        }.get(upd.status, ("—", "faint"))
+        item = QTableWidgetItem(text)
+        item.setForeground(QBrush(QColor(color(theme, key))))
+        tip = upd.message
+        if upd.status == UPDATE_AVAILABLE and upd.remote_size:
+            tip += "\n" + t("Dimensione del download: {size}", size=human_size(upd.remote_size))
+        item.setToolTip(tip)
+        return item
 
     @staticmethod
     def _speed_item(res: BenchResult | None) -> QTableWidgetItem:
@@ -438,6 +575,213 @@ class ModelsPage(Page):
     def open_models_dir(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.state.models_dir)))
 
+    # ----------------------------------------------------- aggiornamenti dei modelli
+    def _job_changed(self) -> None:
+        self.refresh_local()  # abilita/disabilita «Aggiorna» e il pulsante del motore
+        self._show_engine_update()
+
+    def _emit_attention(self) -> None:
+        self._refresh_update_banner()
+        self.attention_changed.emit(self.cache.attention())
+
+    def _refresh_update_banner(self) -> None:
+        lines = []
+        names = [Path(p).name for p, u in self.cache.models.items() if u.status == UPDATE_AVAILABLE]
+        if names:
+            lines.append(t("Aggiornamenti disponibili per {n} modelli: {names}.", n=len(names), names=", ".join(names)))
+        for up in (self.cache.llama, self.cache.ollama):
+            if up is not None and up.available:
+                lines.append(up.message + (f" {up.url}" if up.kind == "ollama" and up.url else ""))
+        if lines:
+            self.update_banner.show_message("\n".join(lines), "info")
+        else:
+            self.update_banner.hide()
+
+    def check_models(self, verify_hash: bool = False, silent: bool = False) -> bool:
+        """Controlla gli aggiornamenti dei modelli locali in un thread. ``verify_hash``: lento, un modello per volta
+        con avanzamento e annullamento. ``silent``: controllo automatico, errori solo nel log. Ritorna False se non parte."""
+        if self._check_cancel is not None:
+            return False
+        models = list(self._local)
+        if not models:
+            if not silent:
+                self.banner.show_message(t("Nessun modello da verificare."), "info")
+            return False
+        cancel = self._check_cancel = threading.Event()
+        self._set_checking(True)
+        hub = self._hub()
+        models_dir = self.state.models_dir
+        if not silent:
+            self.banner.show_message(t("Verifica degli aggiornamenti in corso…"), "info")
+
+        def work(report) -> list[ModelUpdate]:  # noqa: ANN001 - report solo per l'impronta
+            if not verify_hash:
+                return check_model_updates(models, hub, models_dir, False, cancel)
+            results: list[ModelUpdate] = []
+            for i, m in enumerate(models):  # un modello per volta: avanzamento e annullamento tra l'uno e l'altro
+                report((i, len(models), m.name))
+                results += check_model_updates([m], hub, models_dir, True, cancel)
+            return results
+
+        run_task(work, on_progress=self.check_progress.emit,
+                 on_done=lambda r: self._models_checked(r, silent), on_error=lambda m: self._models_check_failed(m, silent))
+        return True
+
+    def _set_checking(self, on: bool) -> None:
+        self.check_btn.setEnabled(not on)
+        self.hash_btn.setEnabled(not on)
+        self.check_cancel_btn.setVisible(on)
+        if not on:
+            self._check_cancel = None
+
+    def cancel_check(self) -> None:
+        if self._check_cancel is not None:
+            self._check_cancel.set()
+            self.banner.show_message(t("Annullamento della verifica…"), "info")
+
+    def _on_check_progress(self, data: object) -> None:
+        i, total, name = data  # type: ignore[misc]
+        self.banner.show_message(t("Calcolo dell'impronta {i}/{n}: {name}… (può richiedere minuti)", i=i + 1, n=total, name=name), "info")
+
+    def _models_checked(self, results: object, silent: bool) -> None:
+        self._set_checking(False)
+        found = [u for u in results if isinstance(u, ModelUpdate)]  # type: ignore[union-attr]
+        self.cache.models = {str(u.path): u for u in found}
+        if models_check_succeeded(found):
+            self.state.settings.last_model_check = time.time()
+            self.state.save_settings()
+        self.refresh_local()
+        self._emit_attention()
+        if silent:
+            return
+        n = sum(1 for u in found if u.status == UPDATE_AVAILABLE)
+        if n:
+            self.banner.show_message(t("Aggiornamenti disponibili per {n} modelli.", n=n), "warning")
+        elif found and all(u.status == UNKNOWN for u in found):
+            self.banner.show_message(t("Verifica non riuscita: controlla la connessione a Hugging Face. Dettagli nel tooltip della tabella."), "warning")
+        else:
+            self.banner.show_message(t("Nessun aggiornamento disponibile per i modelli verificati."), "success")
+
+    def _models_check_failed(self, message: str, silent: bool) -> None:
+        cancelled = self._check_cancel is not None and self._check_cancel.is_set()
+        self._set_checking(False)
+        if silent:
+            log.info("Controllo automatico dei modelli non riuscito: %s", message)
+        elif cancelled:
+            self.banner.show_message(t("Verifica annullata."), "info")
+        else:
+            self.banner.show_message(t("Verifica non riuscita:") + f" {message}", "danger")
+
+    def update_local_model(self, path: Path) -> None:
+        """Riscarica un modello con aggiornamento disponibile (conferma con la dimensione; ferma il motore se in uso)."""
+        upd = self.cache.models.get(str(path))
+        if upd is None or upd.status != UPDATE_AVAILABLE:
+            return
+        if self.state.translating:
+            self.banner.show_message(t("Attendi la fine della traduzione: il motore è in uso."), "warning")
+            return
+        if self._cancel is not None:
+            QMessageBox.information(self, t("Download"), t("C'è già un download in corso."))
+            return
+        if self._check_cancel is not None:
+            self.banner.show_message(t("Attendi la fine della verifica degli aggiornamenti."), "warning")
+            return
+        e = self.state.settings.engine
+        in_use = e.provider == "builtin" and str(path) == e.model_path
+        text = t("Scaricare la nuova versione di {name}?\nDownload di circa {size}. Il file attuale resta utilizzabile fino al termine.",
+                 name=path.name, size=human_size(upd.remote_size) if upd.remote_size else "?")
+        if in_use:
+            text += "\n" + t("È il modello in uso: il motore verrà fermato.")
+        if QMessageBox.question(self, t("Aggiorna modello"), text) != QMessageBox.StandardButton.Yes:
+            return
+        if in_use and not self._engine_free():
+            return
+        self._begin_download(t("Aggiornamento di {name}", name=path.name))
+        cancel = self._cancel
+        hub = self._hub()
+        models_dir = self.state.models_dir
+
+        def work(report) -> Path:  # noqa: ANN001
+            return update_model(upd, hub, models_dir, progress=lambda d, tot, m: report((d, tot, m)), cancel=cancel)
+
+        run_task(work, on_progress=self.dl_progress.emit, on_done=lambda p: self._model_updated(path, upd),
+                 on_error=self._download_error)
+
+    def _model_updated(self, path: Path, upd: ModelUpdate) -> None:
+        upd.status = UP_TO_DATE
+        upd.message = t("Il modello è aggiornato.")
+        self._end_download(t("Modello aggiornato: {name}", name=path.name))
+        self.state.models_changed.emit()
+        self._emit_attention()
+
+    # ------------------------------------------------- aggiornamenti del motore
+    def check_engine(self, manual: bool = False) -> bool:
+        """Controlla llama.cpp (e Ollama se è il provider attivo) in un thread. Automatico: errori solo nel log."""
+        if self._engine_checking:
+            return False
+        self._engine_checking = True
+        self.rt_check.setEnabled(False)
+        use_ollama = self.state.settings.engine.provider == "ollama"
+        ollama_url = self.state.settings.engine.ollama_url
+        known_hw = self.state.hardware
+        if manual:
+            self.banner.show_message(t("Verifica degli aggiornamenti del motore in corso…"), "info")
+
+        def work() -> tuple[EngineUpdate | None, EngineUpdate | None, list[str]]:
+            errors: list[str] = []
+            llama = ollama = None
+            try:
+                llama = check_runtime_update(known_hw or detect_hardware())
+            except Exception as exc:  # noqa: BLE001 - rete assente, limiti GitHub...
+                errors.append(f"llama.cpp: {exc}")
+            if use_ollama:
+                try:
+                    ollama = check_ollama_update(ollama_url)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"Ollama: {exc}")
+            return llama, ollama, errors
+
+        run_task(work, on_done=lambda r: self._engine_checked(r, manual), on_error=lambda m: self._engine_checked(
+            (None, None, [m]), manual))
+        return True
+
+    def _engine_checked(self, result: object, manual: bool) -> None:
+        self._engine_checking = False
+        llama, ollama, errors = result  # type: ignore[misc]
+        if llama is not None:
+            self.cache.llama = llama
+        if ollama is not None:
+            self.cache.ollama = ollama
+        if not errors:
+            self.state.settings.last_engine_check = time.time()
+            self.state.save_settings()
+        else:
+            log.info("Controllo degli aggiornamenti del motore non riuscito: %s", "; ".join(errors))
+        self._show_engine_update()
+        self._emit_attention()
+        if not manual:
+            return
+        if errors:
+            self.banner.show_message(t("Verifica non riuscita:") + " " + "; ".join(errors), "warning")
+            return
+        news = [u.message for u in (llama, ollama) if u is not None and u.available and u.message]
+        if news:
+            self.banner.show_message("\n".join(news), "warning")
+        else:  # tutto aggiornato: nessun elenco di versioni, solo la conferma
+            self.banner.show_message("✓ " + t("Tutto aggiornato"), "success")
+
+    # -------------------------------------------------------- controllo automatico
+    def auto_check_updates(self) -> None:
+        """Controlli silenziosi dopo l'avvio (se attivi e dovuti): nessun download né installazione."""
+        s = self.state.settings
+        try:
+            if s.check_model_updates and update_due(s.last_model_check):
+                self.check_models(silent=True)
+            if s.check_engine_updates and update_due(s.last_engine_check):
+                self.check_engine(manual=False)
+        except Exception:  # noqa: BLE001 - mai eccezioni da un timer
+            log.exception("Controllo automatico degli aggiornamenti non riuscito")
+
     # -------------------------------------------------------------- download
     def _hub(self) -> HuggingFaceHub:
         return HuggingFaceHub(self.state.settings.engine.hf_endpoint, self.state.secrets.get("huggingface"))
@@ -532,6 +876,7 @@ class ModelsPage(Page):
 
     def _begin_download(self, title: str) -> None:
         self._cancel = threading.Event()
+        self.state.set_open_work("models-download", title)  # l'azione al termine di una traduzione non deve interromperlo
         self.banner.hide()
         self.dl_label.setText(title)
         self.dl_bar.setValue(0)
@@ -551,12 +896,14 @@ class ModelsPage(Page):
 
     def _end_download(self, message: str) -> None:
         self._cancel = None
+        self.state.set_open_work("models-download", None)
         self.dl_card.hide()
         self.banner.show_message(message, "success")
         self.refresh_runtime()
 
     def _download_error(self, message: str) -> None:
         self._cancel = None
+        self.state.set_open_work("models-download", None)
         self.dl_card.hide()
         self.banner.show_message(message + "\n" + t("I download interrotti riprendono da dove si erano fermati."), "danger")
         self.refresh_runtime()

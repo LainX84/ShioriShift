@@ -8,6 +8,8 @@ tutto il pacchetto e talvolta lo rovina).
 
 from __future__ import annotations
 
+import hashlib
+
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import logging
@@ -75,6 +77,8 @@ class BookMetadata:
     language: str = ""
     publisher: str = ""
     series: str = ""
+    description: str = ""  # dc:description (spesso HTML con escape: «<p>…</p>»)
+    identifier: str = ""  # identificatore univoco del pacchetto (ISBN, UUID, URN…)
 
 
 @dataclass(slots=True)
@@ -162,6 +166,12 @@ class EpubBook:
             el = opf_root.find(f".//{{{NS_DC}}}{tag}")
             return (el.text or "").strip() if el is not None and el.text else ""
 
+        identifier = ""
+        unique = opf_root.get("unique-identifier") if opf_root.tag == f"{{{NS_OPF}}}package" else None
+        ids = list(opf_root.iter(f"{{{NS_DC}}}identifier"))
+        chosen = next((el for el in ids if unique and el.get("id") == unique), ids[0] if ids else None)
+        if chosen is not None and chosen.text:
+            identifier = chosen.text.strip()
         series = ""
         for meta in opf_root.iter(f"{{{NS_OPF}}}meta"):
             if meta.get("name") == "calibre:series":
@@ -174,6 +184,8 @@ class EpubBook:
             language=first("language"),
             publisher=first("publisher"),
             series=series,
+            description=first("description"),
+            identifier=identifier,
         )
 
     @staticmethod
@@ -193,6 +205,23 @@ class EpubBook:
         return images[0].href if images else None
 
     # ----------------------------------------------------------------- query
+    @property
+    def fingerprint(self) -> str:
+        """Impronta breve del libro: identificatore univoco dell'OPF, altrimenti titolo, autore e lingua.
+
+        Due volumi con lo stesso nome di file (es. «Titolo - Autore.epub» in cartelle diverse) hanno impronte
+        diverse; lo stesso libro spostato in un'altra cartella mantiene la sua."""
+        m = self.metadata
+        material = m.identifier.strip() or "|".join((m.title.strip(), m.author.strip(), m.language.strip()))
+        if not material.strip("|"):
+            material = self.path.name
+        return hashlib.sha1(material.casefold().encode("utf-8")).hexdigest()[:8]
+
+    @property
+    def book_key(self) -> str:
+        """Chiave del libro per contesto, glossario e memoria: nome del file + impronta («Magirevo v01_3fa2c1d0»)."""
+        return f"{self.path.stem}_{self.fingerprint}"
+
     def read(self, name: str) -> bytes:
         with open_zip(self.path) as zf:
             return zf.read(name)
@@ -237,6 +266,7 @@ class EpubBook:
         language_code: str | None = None,
         title: str | None = None,
         contributor: str | None = None,
+        description: str | None = None,
     ) -> None:
         """Scrive un nuovo EPUB copiando l'originale e sostituendo i documenti indicati."""
         destination = Path(destination)
@@ -257,12 +287,14 @@ class EpubBook:
                     info = src.getinfo(name)  # con nomi duplicati zipfile legge l'ultima voce: la stessa qui
                     data = replacements.get(name)
                     modified = data is not None
-                    if data is None and name == self.opf_path and (language_code or title or contributor):
+                    if data is None and name == self.opf_path and (language_code or title or contributor or description):
                         data = src.read(info)
                         if language_code:
                             data = _set_opf_language(data, language_code)
                         if title:
                             data = _set_opf_title(data, title)
+                        if description:
+                            data = _set_opf_description(data, description)
                         if contributor:
                             data = _add_opf_contributor(data, contributor)
                         modified = True
@@ -343,6 +375,23 @@ def _set_opf_title(data: bytes, title: str) -> bytes:
         return etree.tostring(tree, xml_declaration=True, encoding="utf-8")
     except Exception as exc:  # pragma: no cover - mai bloccare il salvataggio per il titolo
         log.warning("Impossibile aggiornare il titolo nell'OPF: %s", exc)
+        return data
+
+
+def _set_opf_description(data: bytes, description: str) -> bytes:
+    """Sostituisce il testo della prima dc:description nell'OPF (il markup HTML resta come testo con escape)."""
+    try:
+        parser = etree.XMLParser(recover=True, resolve_entities=False, remove_blank_text=False)
+        tree = etree.fromstring(data, parser).getroottree()
+        el = tree.getroot().find(f".//{{{NS_DC}}}description")
+        if el is None:
+            return data
+        for child in list(el):  # una descrizione con elementi XML veri diventa testo semplice
+            el.remove(child)
+        el.text = description
+        return etree.tostring(tree, xml_declaration=True, encoding="utf-8")
+    except Exception as exc:  # pragma: no cover - mai bloccare il salvataggio per la descrizione
+        log.warning("Impossibile aggiornare la descrizione nell'OPF: %s", exc)
         return data
 
 

@@ -49,6 +49,13 @@ class SettingsPage(Page):
         f = _form()
         f.addRow(t("Tema"), self.theme)
         f.addRow(t("Lingua"), self.language)
+        self.cpu_temp = QCheckBox(t("Mostra la temperatura della CPU nel Monitor"))
+        self.cpu_temp.setChecked(s.show_cpu_temp)
+        self.cpu_temp.setToolTip(t("Su Windows serve LibreHardwareMonitor con il server web attivo. Disattivala se non ti serve: "
+                                   "ShioriShift smette anche di cercarla."))
+        self.cpu_temp.toggled.connect(self._cpu_temp_toggled)
+        f.addRow("", self.cpu_temp)
+        state.settings_changed.connect(self._sync_cpu_temp)
         look.add_layout(f)
         self.add(look)
 
@@ -85,6 +92,23 @@ class SettingsPage(Page):
         self.instructions.setFixedHeight(90)
         self.instructions.textChanged.connect(lambda: self._set_t("custom_instructions", self.instructions.toPlainText()))
         f.addRow(t("Istruzioni personali"), self.instructions)
+        self.epubcheck = QCheckBox(t("Valida l'EPUB tradotto con epubcheck (se installato)"))
+        self.epubcheck.setChecked(ts.epubcheck)
+        self.epubcheck.setToolTip(t("Dopo la scrittura controlla l'EPUB con epubcheck del W3C. Nel report finiscono solo gli "
+                                    "errori che l'originale non aveva. Serve Java per epubcheck.jar."))
+        self.epubcheck.toggled.connect(lambda v: (self._set_t("epubcheck", v), self._sync_epubcheck()))
+        f.addRow("", self.epubcheck)
+        row = QHBoxLayout()
+        self.epubcheck_path = QLineEdit(ts.epubcheck_path)
+        self.epubcheck_path.setPlaceholderText(t("Automatico (EPUBCHECK, PATH, pacchetto Python epubcheck)"))
+        self.epubcheck_path.editingFinished.connect(
+            lambda: (self._set_t("epubcheck_path", self.epubcheck_path.text().strip()), self._sync_epubcheck()))
+        row.addWidget(self.epubcheck_path, 1)
+        row.addWidget(button(t("Sfoglia…"), None, self._browse_epubcheck))
+        f.addRow(t("epubcheck"), row)
+        self.epubcheck_status = label("", "faint", wrap=True)
+        f.addRow("", self.epubcheck_status)
+        self._sync_epubcheck()
         adv.add_layout(f)
         self.add(adv)
 
@@ -156,6 +180,19 @@ class SettingsPage(Page):
         self.prereleases.setChecked(s.include_prereleases)
         self.prereleases.toggled.connect(lambda v: self._set_app("include_prereleases", v))
         upd.add(self.prereleases)
+        self.model_updates = QCheckBox(t("Controlla aggiornamenti dei modelli scaricati"))
+        self.model_updates.setChecked(s.check_model_updates)
+        self.model_updates.toggled.connect(lambda v: self._set_app("check_model_updates", v))
+        upd.add(self.model_updates)
+        self.model_check_label = label(self._model_check_text(), "faint")
+        upd.add(self.model_check_label)
+        self.engine_updates = QCheckBox(t("Controlla aggiornamenti del motore (llama.cpp / Ollama)"))
+        self.engine_updates.setChecked(s.check_engine_updates)
+        self.engine_updates.toggled.connect(lambda v: self._set_app("check_engine_updates", v))
+        upd.add(self.engine_updates)
+        self.engine_check_label = label(self._engine_check_text(), "faint")
+        upd.add(self.engine_check_label)
+        state.settings_changed.connect(self._refresh_check_labels)
         row = QHBoxLayout()
         self.check_button = button(t("Verifica aggiornamenti"), None, self._check_updates)
         row.addWidget(self.check_button)
@@ -198,12 +235,26 @@ class SettingsPage(Page):
         setattr(self.state.settings, field, value)
         self.state.settings_manager.save(self.state.settings)
 
-    def _last_check_text(self) -> str:
-        ts = self.state.settings.last_update_check
+    @staticmethod
+    def _when_text(ts: float) -> str:
         if ts <= 0:
             return t("Nessuna verifica effettuata.")
         when = datetime.fromtimestamp(ts).strftime("%d/%m/%Y %H:%M")
         return t("Ultima verifica: {when}", when=when)
+
+    def _last_check_text(self) -> str:
+        return self._when_text(self.state.settings.last_update_check)
+
+    def _model_check_text(self) -> str:
+        return self._when_text(self.state.settings.last_model_check)
+
+    def _engine_check_text(self) -> str:
+        return self._when_text(self.state.settings.last_engine_check)
+
+    def _refresh_check_labels(self) -> None:
+        # i controlli automatici di modelli e motore aggiornano la data a verifica riuscita
+        self.model_check_label.setText(self._model_check_text())
+        self.engine_check_label.setText(self._engine_check_text())
 
     def _check_updates(self) -> None:
         if self.state.check_updates(manual=True):
@@ -247,6 +298,43 @@ class SettingsPage(Page):
         path = self.models_dir.text().strip()
         self._set_e("models_dir", path)
         self.state.models_changed.emit()
+
+    def _cpu_temp_toggled(self, value: bool) -> None:
+        if self.state.settings.show_cpu_temp != value:
+            self.state.settings.show_cpu_temp = value
+            self.state.save_settings()
+
+    def _sync_cpu_temp(self) -> None:
+        """Casella allineata se la temperatura è stata nascosta dalla pagina Monitor."""
+        if self.cpu_temp.isChecked() != self.state.settings.show_cpu_temp:
+            self.cpu_temp.blockSignals(True)
+            self.cpu_temp.setChecked(self.state.settings.show_cpu_temp)
+            self.cpu_temp.blockSignals(False)
+
+    def _sync_epubcheck(self) -> None:
+        """Stato di epubcheck sotto il campo: trovato (con il comando) o no."""
+        from app.engine.epubcheck import find_epubcheck
+
+        ts = self.state.settings.translation
+        self.epubcheck_path.setEnabled(ts.epubcheck)
+        if not ts.epubcheck:
+            self.epubcheck_status.setText("")
+            return
+        cmd = find_epubcheck(ts.epubcheck_path)
+        if cmd:
+            self.epubcheck_status.setText(t("Trovato: {cmd}", cmd=" ".join(cmd)))
+        elif ts.epubcheck_path:
+            self.epubcheck_status.setText(t("Non trovato in questo percorso (per epubcheck.jar serve anche Java)."))
+        else:
+            self.epubcheck_status.setText(t("Non installato: la validazione viene saltata. Scarica epubcheck da "
+                                            "github.com/w3c/epubcheck e indica qui epubcheck.jar."))
+
+    def _browse_epubcheck(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, t("Scegli epubcheck"), "", t("epubcheck (*.jar *.exe *.bat *.cmd);;Tutti i file (*)"))
+        if path:
+            self.epubcheck_path.setText(path)
+            self._set_t("epubcheck_path", path)
+            self._sync_epubcheck()
 
     def _browse_models(self) -> None:
         path = QFileDialog.getExistingDirectory(self, t("Cartella modelli"), self.models_dir.text())

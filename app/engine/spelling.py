@@ -3,9 +3,11 @@
 I modelli locali a volte inventano forme verbali («Rimanetti», «allanammo») o fondono due parole
 («concozionato», «colprendo»). La validazione dei segmenti non le vede: il testo è tradotto e i tag
 sono a posto. Qui ogni parola della traduzione viene cercata in un elenco di parole della lingua
-(app/resources/wordlists/<codice>.txt.gz, generato da wordfreq); per l'italiano, se la parola non
-c'è, si prova a ricondurla a una forma nota togliendo pronomi enclitici e desinenze regolari
-(«allontanammo» → «allontan-are»), così le coniugazioni rare non diventano falsi allarmi.
+(app/resources/wordlists/<codice>.txt.gz, generato da wordfreq); se la parola non c'è, si prova a
+ricondurla a una forma nota togliendo pronomi enclitici e desinenze regolari («allontanammo» →
+«allontan-are»), così le coniugazioni rare non diventano falsi allarmi. L'italiano ha regole complete
+(verbi irregolari compresi); inglese, francese, spagnolo, portoghese, tedesco e olandese hanno regole più
+leggere (desinenze, prefissi, enclitici, parole composte per tedesco e olandese).
 
 Il controllo segnala e basta: non corregge nulla. Le parole sospette finiscono nel report, nella
 revisione affiancata e, se attiva, nella revisione mirata con il modello.
@@ -25,6 +27,7 @@ import gzip
 import logging
 from pathlib import Path
 import re
+import unicodedata
 
 log = logging.getLogger(__name__)
 
@@ -142,6 +145,137 @@ _IT_CLITICS = sorted(
 )
 
 
+# --- morfologia leggera per le altre lingue d'arrivo ------------------------------------------------
+# Stessa idea dell'italiano, in piccolo: «desinenza → basi possibili» («walked» → «walk», «parlèrent» →
+# «parler»). Le regole riducono i falsi allarmi sulle forme rare. Misura (dicembre 2026, elenco ridotto al 60%
+# più frequente; parole rare escluse e 3000 refusi finti): accettano il 15-32% delle forme rare e il 3-6% dei
+# refusi, come l'italiano (36% / 7%). Tedesco e olandese accettano di più (69% / 25%, 56% / 16%) per via delle
+# parole composte; in tedesco però i nomi hanno la maiuscola e a metà frase non vengono controllati.
+
+
+def _rules(spec: dict[str, str]) -> list[tuple[str, tuple[str, ...]]]:
+    """{"base1 base2": "desinenza1 desinenza2 …"} → [(desinenza, basi)], prima le desinenze più lunghe.
+    La base "-" è la parola senza desinenza."""
+    out: dict[str, tuple[str, ...]] = {}
+    for bases, ends in spec.items():
+        bs = tuple("" if b == "-" else b for b in bases.split())
+        for e in ends.split():
+            out[e] = tuple(dict.fromkeys((*out.get(e, ()), *bs)))
+    return sorted(out.items(), key=lambda kv: len(kv[0]), reverse=True)
+
+
+_RULES: dict[str, list[tuple[str, tuple[str, ...]]]] = {
+    "en": _rules({
+        "-": "s es ed ing er ers est ly ness nesses less ful fully ment ments able ably ism isms ist ists ish",
+        "e": "ed ing er ers est es able ably ely",
+        "y": "ies ied ier iers iest ily iness inesses iful iless iment",
+        "le": "ly",
+        "ic": "ically",
+    }),
+    "fr": _rules({
+        "-": "s x e es",
+        "er": "e es ent ons ez ais ait aient ions iez ai as a âmes âtes èrent é ée és ées ant "
+              "erai eras era erons erez eront erais erait erions eriez eraient asse asses ât assions assiez assent",
+        "ir": "is it issons issez issent issais issait issaient issions issiez i ie ies irent îmes îtes "
+              "irai iras ira irons irez iront irais irait irions iriez iraient isse isses ît issant",
+        "re": "s t ons ez ent ais ait aient ions iez u ue us ues rai ras ra rons rez ront rais rait rions riez raient ant",
+        "al": "aux",
+        "eau": "eaux",
+        "e": "ement",
+        "ant": "amment",
+        "ent": "emment",
+    }),
+    "es": _rules({
+        "- mente": "s es",
+        "o": "a os as ísimo ísima ísimos ísimas",
+        "o a": "ito ita itos itas",
+        "z": "ces",
+        "ar": "o as a amos áis an é aste ó asteis aron aba abas ábamos abais aban ara aras áramos arais aran "
+              "ase ases ásemos aseis asen e es emos éis en ando ado ada ados adas aré arás ará aremos aréis arán "
+              "aría arías aríamos aríais arían",
+        "er": "o es e emos éis en í iste ió imos isteis ieron ía ías íamos íais ían iera ieras iéramos ierais ieran "
+              "iese ieses a as amos áis an iendo ido ida idos idas eré erás erá eremos eréis erán ería erías "
+              "eríamos eríais erían",
+        "ir": "o es e imos ís en í iste ió isteis ieron ía ías íamos íais ían iera ieras iéramos ierais ieran "
+              "iese ieses a as amos áis an iendo ido ida idos idas iré irás irá iremos iréis irán iría irías "
+              "iríamos iríais irían",
+        "a o -": "amente mente",
+    }),
+    "pt": _rules({
+        "-": "s es mente",
+        "o": "a os as íssimo íssima",
+        "o a": "inho inha inhos inhas",
+        "ão": "ões ães ãos",
+        "l": "is",
+        "m": "ns",
+        "ar": "o as a amos ais am ei aste ou astes aram ava avas ávamos áveis avam ara aras áramos áreis "
+              "e es emos eis em asse asses ássemos ásseis assem ando ado ada ados adas arei arás ará aremos "
+              "areis arão aria arias aríamos aríeis ariam",
+        "er": "o es e emos eis em i este eu estes eram ia ias íamos íeis iam era eras êramos êreis "
+              "a as amos ais am esse esses êssemos êsseis essem endo ido ida idos idas erei erás erá eremos "
+              "ereis erão eria erias eríamos eríeis eriam",
+        "ir": "o es e imos is em i iste iu istes iram ia ias íamos íeis iam ira iras a as amos ais am isse "
+              "isses íssemos ísseis issem indo ido ida idos idas irei irás irá iremos ireis irão iria irias "
+              "iríamos iríeis iriam",
+        "a o": "amente",
+    }),
+    "de": _rules({
+        "-": "e en er es em n s st t et te ten tet test tes ste sten ung ungen heit heiten keit keiten lich "
+             "liche lichen licher liches ig ige igen iger iges isch ische ischen ischer isches",
+        "en": "t te ten tet test end ende enden ender endes",
+    }),
+    "nl": _rules({
+        "-": "e en s es er ere ers st ste te ten de den t d heid heden ing ingen lijk lijke",
+        "en": "t te ten de den end ende",
+    }),
+}
+# prefissi che formano parole regolari («unhappy», «rewrite», «ungewöhnlich», «onmogelijk»)
+_PREFIXES = {
+    "en": "un re non over under out mis pre dis in im counter self semi sub super anti co inter",
+    "fr": "re ré dé des in im ir il pré sur sous anti contre",
+    "es": "re des in im pre sobre sub anti contra auto",
+    "pt": "re des in im pré sobre sub anti contra auto",
+    "de": "un ge be ver er zer ent miss vor nach aus ein an ab auf zu über unter durch wieder",
+    "nl": "on ge be ver her ont over onder door voor na uit in op af aan mee",
+}
+# parole composte (tedesco, olandese): testa nota + elemento di congiunzione + coda nota
+_COMPOUND_LINKS = {"de": ("", "s", "es", "n", "en", "e", "er"), "nl": ("", "s", "e", "en")}
+# pronomi enclitici spagnoli («diciéndole», «dámelo»): via il pronome e l'accento aggiunto
+_ES_CLITICS = sorted("melo mela melos melas telo tela telos telas selo sela selos selas noslo nosla "
+                     "me te se le les lo la los las nos os".split(), key=len, reverse=True)
+# forme regolari sbagliate di verbi irregolari: (desinenze, infiniti; si confronta la fine dell'infinito)
+_IRREGULAR: dict[str, list[tuple[tuple[str, ...], tuple[str, ...]]]] = {
+    # «teached», «runned», «goed», «thinked»
+    "en": [(("ed",), tuple("""teach catch think bring buy fight seek sell tell go run come see take give
+        eat drink swim sing ring begin write ride drive rise speak break choose freeze steal wake wear tear
+        swear bear know grow throw blow fly draw get forget hold sit stand understand lose find feel keep
+        sleep leave meet send spend build lend make say pay lay hear win shoot fall hide bite""".split())),
+           (("ing",), ())],
+    # «prendu», «mettu», «ouvri», «mouri»
+    "fr": [(("u", "ue", "us", "ues"), ("prendre", "mettre", "dire", "écrire", "conduire", "faire", "craindre",
+                                       "peindre", "joindre", "naître", "plaindre", "traire")),
+           (("i", "ie", "is", "ies"), ("ouvrir", "offrir", "couvrir", "souffrir", "mourir"))],
+    # «ponido», «hacido», «escribido», «abrido», «volvido», «rompido»
+    "es": [(("ido", "ida", "idos", "idas"), ("poner", "hacer", "escribir", "abrir", "volver", "morir", "romper",
+                                             "ver", "cubrir", "resolver", "satisfacer", "decir")),
+           (("ado", "ada", "ados", "adas"), ())],
+    # «fazido», «dizido», «escrevido», «abrido», «vido»
+    "pt": [(("ido", "ida", "idos", "idas"), ("fazer", "dizer", "escrever", "abrir", "ver", "pôr", "cobrir",
+                                             "vir", "trazer"))],
+}
+# varianti della stessa lingua che usano lo stesso elenco di parole
+_LIST_ALIAS = {"pt-br": "pt", "no": "nb", "nn": "nb", "zh-hant": "zh"}
+
+
+def _strip_accents(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
+
+
+def list_code(code: str) -> str:
+    """Codice dell'elenco di parole per una lingua (il portoghese del Brasile usa quello del portoghese)."""
+    return _LIST_ALIAS.get(code.casefold(), code.split("-")[0].casefold() if code else code)
+
+
 @lru_cache(maxsize=8)
 def _load(code: str) -> frozenset[str] | None:
     path = WORDLIST_DIR / f"{code}.txt.gz"
@@ -156,7 +290,7 @@ def _load(code: str) -> frozenset[str] | None:
 
 
 def available(code: str) -> bool:
-    return (WORDLIST_DIR / f"{code}.txt.gz").exists()
+    return (WORDLIST_DIR / f"{list_code(code)}.txt.gz").exists()
 
 
 class SpellChecker:
@@ -168,17 +302,98 @@ class SpellChecker:
     @classmethod
     def for_language(cls, code: str) -> SpellChecker | None:
         """Controllo per la lingua ``code`` oppure None se manca l'elenco di parole."""
-        words = _load(code)
-        return cls(code, words) if words else None
+        base = list_code(code)
+        words = _load(base)
+        return cls(base, words) if words else None
 
     # ------------------------------------------------------------------ parole
     def known(self, word: str) -> bool:
         w = word.casefold()
         hit = self._cache.get(w)
         if hit is None:
-            hit = w in self.words or (self.code == "it" and self._italian_form(w))
+            if self.code != "it" and self._wrong_irregular_other(w):
+                hit = False  # «teached», «hacido»: forme inventate che compaiono anche nell'elenco (testi del web)
+            elif w in self.words:
+                hit = True
+            elif self.code == "it":
+                hit = self._italian_form(w)
+            else:
+                hit = self._other_form(w)
             self._cache[w] = hit
         return hit
+
+    # ------------------------------------------------- altre lingue (regole leggere)
+    def _wrong_irregular_other(self, w: str) -> bool:
+        """Forma regolare inventata per un verbo irregolare («teached», «ponido», «prendu»)."""
+        for endings, verbs in _IRREGULAR.get(self.code, ()):
+            for e in endings:
+                if not verbs or not w.endswith(e) or len(w) - len(e) < 2:
+                    continue
+                stem = w[: -len(e)]
+                for v in verbs:
+                    if self.code == "en":
+                        stems = {stem, stem[:-1]} if len(stem) > 2 and stem[-1] == stem[-2] else {stem}  # «runned»
+                        if any(st == v or st.endswith(v) and st[: -len(v)] in ("re", "mis", "over", "under", "out", "fore")
+                               for st in stems):
+                            return True
+                    else:
+                        for inf_end in ("er", "ir", "re", "ar", "or", "ôr"):
+                            if v.endswith(inf_end) and (stem + inf_end).endswith(v) and (
+                                    stem + inf_end == v or stem + inf_end in self.words):
+                                return True
+        return False
+
+    def _ending_form(self, w: str) -> bool:
+        for end, bases in _RULES.get(self.code, ()):
+            if w.endswith(end) and len(w) - len(end) >= 3:
+                stem = w[: -len(end)]
+                if len(end) == 1 and stem.endswith(end):
+                    continue  # lettera finale ripetuta («gemachtenn», «caminamoss»): refuso, non desinenza
+                if any(stem + b in self.words for b in bases):
+                    return True
+                # inglese: consonante raddoppiata dopo vocale (stopped, running, bigger; non «walkked»)
+                if (self.code == "en" and end in ("ed", "ing", "er", "ers", "est") and len(stem) >= 4
+                        and stem[-1] == stem[-2] and stem[-1] in "bdgklmnprtvz" and stem[-3] in "aeiou"
+                        and stem[:-1] in self.words):
+                    return True
+        return False
+
+    def _other_form(self, w: str, depth: int = 0) -> bool:
+        if w in self.words:
+            return True
+        if len(w) < 4 or (depth == 0 and self._wrong_irregular_other(w)):
+            return False
+        if self._ending_form(w):
+            return True
+        if depth == 0:
+            for p in _PREFIXES.get(self.code, "").split():
+                if w.startswith(p) and len(w) - len(p) >= 4 and self._other_form(w[len(p):], 1):
+                    return True
+            if self.code == "es":
+                for c in _ES_CLITICS:
+                    if w.endswith(c) and len(w) - len(c) >= 3:
+                        base = _strip_accents(w[: -len(c)])
+                        if self._other_form(base, 1):
+                            return True
+        return self._compound(w, depth)
+
+    def _compound(self, w: str, depth: int = 0) -> bool:
+        """Parola composta (tedesco, olandese): testa nota + congiunzione + coda nota, al massimo tre parti."""
+        links = _COMPOUND_LINKS.get(self.code)
+        if links and depth < 2 and len(w) >= (9 if depth == 0 else 7):
+            # «Haustür» → «haus» + «tür»; «Arbeitszimmer» → «arbeit» + «s» + «zimmer»;
+            # «Haustürschlüssel» → «haus» + («tür» + «schlüssel»)
+            for i in range(4 if depth == 0 else 3, len(w) - 3):
+                head, tail = w[:i], w[i:]
+                if not (tail in self.words or self._ending_form(tail) or self._compound(tail, depth + 1)):
+                    continue
+                for link in links:
+                    if link and not head.endswith(link):
+                        continue
+                    h = head[: len(head) - len(link)] if link else head
+                    if len(h) >= (4 if depth == 0 else 3) and h in self.words:
+                        return True
+        return False
 
     def _italian_form(self, w: str) -> bool:
         if self._wrong_irregular(w):

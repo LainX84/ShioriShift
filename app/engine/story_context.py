@@ -41,6 +41,82 @@ class Character:
     source: str = ""  # vuoto = libro/utente; altrimenti fonte online (AniList, Fandom)
 
 
+# --------------------------------------------------------- narratore del capitolo
+# Intestazioni che cambiano il punto di vista: «—Miyuki’s Perspective—», «(Ai’s POV)», «Side: Kondo»,
+# «Kondo side», «School Rooftop (Miyuki’s Perspective)», «＜美雪視点＞», «〜美雪side〜».
+_POV_STRIP = " \t—–―-~〜～*※•·=_[](){}<>＜＞【】〔〕「」『』《》〈〉\"“”'‘’:：|"
+_POV_EN = re.compile(
+    r"^(?:.*?\(\s*)?(?P<name>[^()]{1,60}?)\s*[’'`]\s*s?\s+(?:point\s+of\s+view|perspective|pov|side|view)\s*\)?$",
+    re.IGNORECASE,
+)
+_POV_PREFIX = re.compile(r"^(?:pov|side|point\s+of\s+view|perspective)\s*[:：\-–—]\s*(?P<name>.{1,60})$", re.IGNORECASE)
+_POV_SUFFIX = re.compile(r"^(?P<name>[^\s].{0,58}?)\s+(?:side|pov)$", re.IGNORECASE)
+_POV_JA = re.compile(r"^(?P<name>[^\s].{0,30}?)\s*(?:視点|サイド|side|ｓｉｄｅ)$|^(?:side|サイド)\s*[:：]?\s*(?P<name2>.{1,30})$",
+                     re.IGNORECASE)
+_POV_MAX_LEN = 90
+
+
+def pov_label(text: str) -> str | None:
+    """Nome del narratore se il paragrafo è un'intestazione di cambio di punto di vista, altrimenti None.
+
+    Vale solo per righe brevi che sono per intero un'intestazione: «It was Miyuki's perspective.» (frase con il
+    punto) non conta."""
+    raw = re.sub(r"\s+", " ", text or "").strip()
+    if not raw or len(raw) > _POV_MAX_LEN or raw[-1:] in ".!?。！？":
+        return None
+    inner = raw.strip(_POV_STRIP)
+    if not inner:
+        return None
+    for rx in (_POV_EN, _POV_PREFIX, _POV_SUFFIX, _POV_JA):
+        m = rx.match(inner)
+        if m:
+            name = (m.groupdict().get("name") or m.groupdict().get("name2") or "").strip(_POV_STRIP)
+            if not name or len(name.split()) > 8:
+                continue
+            # «Side: Kondo» / «Kondo side» senza il genitivo: solo nomi propri (parole con l'iniziale maiuscola),
+            # altrimenti «I looked from her side» sembrerebbe un'intestazione
+            if rx is not _POV_EN and not _looks_like_name(name):
+                continue
+            return name
+    return None
+
+
+def _looks_like_name(text: str) -> bool:
+    words = text.split()
+    if CJK_RE.search(text):
+        return len(text) <= 20
+    return 0 < len(words) <= 4 and all(w[:1].isupper() or w[:1].isdigit() for w in words)
+
+
+# Ruoli che dicono il genere di un narratore non presente tra i personaggi («Kondo's Father», «Aida Mother»).
+_ROLE_GENDER = {
+    "father": "male", "dad": "male", "papa": "male", "brother": "male", "son": "male", "husband": "male",
+    "boyfriend": "male", "grandfather": "male", "grandpa": "male", "uncle": "male", "nephew": "male", "man": "male",
+    "boy": "male", "king": "male", "prince": "male", "duke": "male", "count": "male", "baron": "male", "lord": "male",
+    "sir": "male", "mr": "male", "mister": "male", "gentleman": "male",
+    "mother": "female", "mom": "female", "mum": "female", "mama": "female", "sister": "female", "daughter": "female",
+    "wife": "female", "girlfriend": "female", "grandmother": "female", "grandma": "female", "aunt": "female",
+    "niece": "female", "woman": "female", "girl": "female", "queen": "female", "princess": "female",
+    "duchess": "female", "countess": "female", "baroness": "female", "lady": "female", "madam": "female",
+    "mrs": "female", "ms": "female", "miss": "female",
+}
+
+
+def role_gender(label: str) -> str:
+    """Genere detto da un ruolo nell'etichetta («Kondo's Father» → male); "unknown" se non ce n'è uno solo."""
+    found = {_ROLE_GENDER[w] for w in re.findall(r"[a-z]+", label.casefold()) if w in _ROLE_GENDER}
+    return found.pop() if len(found) == 1 else "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class PovNarrator:
+    """Narratore di una parte del libro diverso dal narratore principale."""
+
+    label: str  # come scritto nell'intestazione («Department Head Tachibana»)
+    name: str  # personaggio riconosciuto («Tachibana») oppure l'etichetta
+    gender: str = "unknown"  # male | female | unknown
+
+
 @dataclass(slots=True)
 class StoryContext:
     title: str = ""
@@ -51,6 +127,8 @@ class StoryContext:
     terms: dict[str, str] = field(default_factory=dict)  # termini suggeriti (sorgente -> traduzione)
     style_notes: str = ""
     summary: str = ""
+    # onorifici giapponesi (-san, -kun, -senpai…): "keep" li mantiene, "adapt" li rende nella lingua d'arrivo
+    honorifics: str = "keep"
     # ricerca online (condivisa tra i volumi della serie)
     search_title: str = ""  # titolo da cercare se diverso da quello del libro
     wiki_url: str = ""  # wiki Fandom della serie (facoltativa: altrimenti viene cercata)
@@ -96,6 +174,7 @@ class StoryContext:
             terms=terms,
             style_notes=str(data.get("style_notes", "")),
             summary=str(data.get("summary", "")),
+            honorifics="adapt" if str(data.get("honorifics", "keep")) == "adapt" else "keep",
             search_title=str(data.get("search_title", "")),
             wiki_url=str(data.get("wiki_url", "")),
             web_sources=[str(u) for u in data.get("web_sources", []) or [] if str(u).strip()],
@@ -153,11 +232,71 @@ class StoryContext:
                 found.append(char)
         return found
 
-    def render(self, text: str, target_language: str) -> str:
+    def _character_for(self, name: str) -> Character | None:
+        """Personaggio a cui si riferisce un nome (anche solo il nome proprio o un alias)."""
+        index = self._name_index()
+        hit = index.get(name.strip().casefold())
+        if hit:
+            return hit[1]
+        parts = [p for p in re.split(r"[\s·・]+", name.strip()) if p and p.casefold() not in _STOPWORDS]
+        for part in parts:
+            hit = index.get(part.casefold())
+            if hit:
+                return hit[1]
+        # nomi propri brevi («Ai»), esclusi dall'indice perché ambigui nel testo: in un'intestazione valgono
+        # se corrispondono a una parola del nome di un solo personaggio
+        for part in parts:
+            if not part[:1].isupper() and not CJK_RE.search(part):
+                continue
+            owners = [c for c in self.characters
+                      if part.casefold() in {w.casefold() for w in re.split(r"[\s·・]+", c.name)}]
+            if len(owners) == 1:
+                return owners[0]
+        return None
+
+    def resolve_pov(self, label: str) -> PovNarrator | None:
+        """Narratore di un'intestazione di punto di vista; None se è il narratore principale.
+
+        «Tachibana, Club President», «Department Head Tachibana», «A certain location (Ugaki)»: si prova
+        l'etichetta intera, poi ogni pezzo separato da virgole, due punti o parentesi, poi parola per parola."""
+        label = label.strip()
+        # «From the Club President», «A certain Literature Club member»: conta il ruolo, non l'articolo
+        core = re.sub(r"^(?:from\s+)?(?:a\s+certain\s+|the\s+|a\s+)?", "", label, flags=re.IGNORECASE).strip() or label
+        pieces = [label, core, *(p.strip() for p in re.split(r"[,:：()（）・·]", label) if p.strip())]
+        char: Character | None = None
+        index = self._name_index()
+        exact = index.get(label.casefold()) or index.get(core.casefold())
+        role = role_gender(label)
+        if exact is not None:
+            char = exact[1]
+        elif role != "unknown":
+            # «Kondo's Father», «Aida Mother»: narra un parente, non il personaggio nominato
+            return PovNarrator(label, label, role)
+        else:
+            for piece in pieces:
+                char = self._character_for(piece)
+                if char is not None:
+                    break
+        if char is not None and self.narrator:
+            main = self._character_for(self.narrator)
+            if char is main or char.name.casefold() == self.narrator.strip().casefold():
+                return None
+        elif char is None and self.narrator:
+            main_names = {self.narrator.casefold(), *(p.casefold() for p in self.narrator.split())}
+            if label.casefold() in main_names:
+                return None
+        if char is None:
+            return PovNarrator(label, label, "unknown")
+        gender = normalize_gender(char.gender)
+        return PovNarrator(label, char.name, gender if gender != "unknown" else role)
+
+    def render(self, text: str, target_language: str, pov: PovNarrator | None = None) -> str:
         lines: list[str] = []
         if self.title:
             lines.append(f"Book: {self.title}")
-        if self.point_of_view == "first_person":
+        if pov is not None:
+            lines.append(pov_narration(pov, target_language, self.narrator))
+        elif self.point_of_view == "first_person":
             g = normalize_gender(self.narrator_gender)
             agreement = ""
             if g in ("male", "female"):
@@ -183,6 +322,19 @@ class StoryContext:
         if self.style_notes:
             lines.append(f"Style notes: {self.style_notes}")
         return "\n".join(lines)
+
+
+def pov_narration(pov: PovNarrator, target_language: str, main_narrator: str = "") -> str:
+    """Riga del prompt per una parte narrata da un altro personaggio (cambio di punto di vista)."""
+    who = pov.name if pov.name == pov.label else f"{pov.name} (\"{pov.label}\")"
+    not_main = f", not by the main narrator {main_narrator}" if main_narrator else ""
+    line = f"Narration: this part is told by {who}{not_main}; first-person sentences (\"I\") are {pov.name} speaking."
+    if pov.gender in ("male", "female"):
+        form = "masculine" if pov.gender == "male" else "feminine"
+        return (f"{line} {pov.name} is {pov.gender}: every first-person form must use {form} grammatical "
+                f"agreement in {target_language} (past participles, adjectives, nouns referring to the narrator).")
+    return (f"{line} The narrator's gender is not given: work it out from the text (how others address them, "
+            "pronouns, context) and do not assume the main narrator's gender.")
 
 
 # ------------------------------------------------------------------ analyzer

@@ -65,31 +65,96 @@ def separator() -> QFrame:
     return line
 
 
+class _ClickableHeader(QWidget):
+    """Intestazione di una Card contraibile: un clic in qualsiasi punto apre/chiude la sezione."""
+
+    clicked = Signal()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802, ANN001
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 class Card(QFrame):
-    def __init__(self, title: str = "", subtitle: str = "", object_name: str = "Card", parent: QWidget | None = None) -> None:
+    """Riquadro con titolo facoltativo.
+
+    Con ``collapsible=True`` l'intestazione mostra una freccia e un clic sul titolo contrae/espande il contenuto
+    (``add``/``add_layout`` finiscono in un contenitore che viene nascosto); ``collapsed_changed`` segnala il nuovo stato.
+    """
+
+    collapsed_changed = Signal(bool)
+
+    def __init__(self, title: str = "", subtitle: str = "", object_name: str = "Card", parent: QWidget | None = None,
+                 collapsible: bool = False, collapsed: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName(object_name)
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(20, 18, 20, 18)
         self.body.setSpacing(12)
         self.header: QHBoxLayout | None = None
+        self.collapsible = bool(collapsible and title)
+        self._collapsed = False
+        self._arrow: QLabel | None = None
+        self._subtitle: QLabel | None = None
+        self._content_layout: QVBoxLayout = self.body
         if title:
             self.header = QHBoxLayout()
             self.header.setSpacing(10)
+            if self.collapsible:
+                self._arrow = label("▾", "h3")
+                self._arrow.setFixedWidth(14)
+                self.header.addWidget(self._arrow, 0, Qt.AlignmentFlag.AlignTop)
             col = QVBoxLayout()
             col.setSpacing(2)
             col.addWidget(label(title, "h2"))
             if subtitle:
-                col.addWidget(label(subtitle, "muted", wrap=True))
+                self._subtitle = label(subtitle, "muted", wrap=True)
+                col.addWidget(self._subtitle)
             self.header.addLayout(col, 1)
-            self.body.addLayout(self.header)
+            if self.collapsible:
+                head = _ClickableHeader()
+                head.setCursor(Qt.CursorShape.PointingHandCursor)
+                head.setToolTip(t("Clic per contrarre o espandere la sezione"))
+                self.header.setContentsMargins(0, 0, 0, 0)
+                head.setLayout(self.header)
+                head.clicked.connect(self.toggle)
+                self.body.addWidget(head)
+                self._content = QWidget()
+                self._content_layout = QVBoxLayout(self._content)
+                self._content_layout.setContentsMargins(0, 0, 0, 0)
+                self._content_layout.setSpacing(12)
+                self.body.addWidget(self._content)
+            else:
+                self.body.addLayout(self.header)
+        if self.collapsible and collapsed:
+            self.set_collapsed(True)
 
     def add(self, widget: QWidget, stretch: int = 0) -> QWidget:
-        self.body.addWidget(widget, stretch)
+        self._content_layout.addWidget(widget, stretch)
         return widget
 
     def add_layout(self, layout) -> None:  # noqa: ANN001
-        self.body.addLayout(layout)
+        self._content_layout.addLayout(layout)
+
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        if not self.collapsible or bool(collapsed) == self._collapsed:
+            return
+        self._collapsed = bool(collapsed)
+        self._content.setVisible(not self._collapsed)
+        if self._subtitle is not None:
+            self._subtitle.setVisible(not self._collapsed)
+        if self._arrow is not None:
+            self._arrow.setText("▸" if self._collapsed else "▾")
+        self.collapsed_changed.emit(self._collapsed)
+
+    def toggle(self) -> None:
+        self.set_collapsed(not self._collapsed)
 
     def add_header_widget(self, widget: QWidget) -> None:
         if self.header is not None:

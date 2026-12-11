@@ -18,6 +18,7 @@ import requests
 
 from app import __version__
 from app.i18n import t
+from app.paths import is_installed
 
 log = logging.getLogger(__name__)
 
@@ -124,15 +125,25 @@ def platform_target(system: str | None = None, machine: str | None = None) -> st
     return "linux-x64"
 
 
-def pick_asset(assets: list[dict], target: str) -> ReleaseAsset | None:
-    for a in assets or []:
-        name = str(a.get("name", ""))
-        if target in name and name.endswith((".zip", ".tar.gz")):
-            return ReleaseAsset(name, str(a.get("browser_download_url", "")), int(a.get("size", 0) or 0))
-    return None
+def pick_asset(assets: list[dict], target: str, installer: bool = False) -> ReleaseAsset | None:
+    """Pacchetto per ``target``: con ``installer`` (versione installata su Windows) prima il setup ``…-setup.exe``,
+    altrimenti (o se il setup manca) l'archivio portabile ``.zip`` / ``.tar.gz``."""
+    def find(suffixes: tuple[str, ...]) -> ReleaseAsset | None:
+        for a in assets or []:
+            name = str(a.get("name", ""))
+            if target in name and name.lower().endswith(suffixes):
+                return ReleaseAsset(name, str(a.get("browser_download_url", "")), int(a.get("size", 0) or 0))
+        return None
+
+    if installer:
+        found = find(("-setup.exe",))
+        if found is not None:
+            return found
+    return find((".zip", ".tar.gz"))
 
 
-def latest_release(releases: list[dict], include_prerelease: bool = False, target: str | None = None) -> UpdateInfo | None:
+def latest_release(releases: list[dict], include_prerelease: bool = False, target: str | None = None,
+                   installer: bool | None = None) -> UpdateInfo | None:
     """La release con la versione più alta (bozze escluse; anteprime solo se richieste)."""
     best: tuple[Version, dict] | None = None
     for rel in releases or []:
@@ -157,7 +168,8 @@ def latest_release(releases: list[dict], include_prerelease: bool = False, targe
         page_url=str(rel.get("html_url") or f"{RELEASES_URL}/tag/{tag}"),
         published=str(rel.get("published_at") or ""),
         prerelease=bool(rel.get("prerelease") or ver.prerelease),
-        asset=pick_asset(rel.get("assets") or [], target or platform_target()),
+        asset=pick_asset(rel.get("assets") or [], target or platform_target(),
+                         is_installed() if installer is None else installer),
     )
 
 

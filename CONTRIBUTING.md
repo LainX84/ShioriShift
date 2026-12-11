@@ -42,8 +42,12 @@ If the UI changes visibly, refresh the screenshots with `python tools/screenshot
 ### Releasing
 1. Set the same version in `app/__init__.py` (`__version__`) and `pyproject.toml`: the release build fails otherwise.
 2. In `CHANGELOG.md` rename *Unreleased* / *Non ancora rilasciato* to the version and date, in both languages.
-3. Commit, then push a tag `vX.Y.Z`: GitHub Actions builds the packages and publishes the release. Paste the changelog
-   section as the release notes: the in-app update dialog shows them.
+3. Optional but recommended: *Actions → Test & Build → Run workflow* on `main` builds every package (Windows installer
+   included) without publishing anything, so a broken build shows up before the tag.
+4. Commit, then push a tag `vX.Y.Z`: GitHub Actions builds the packages (Windows: installer `…-setup.exe` and portable
+   `.zip`) and publishes the release, with the changelog section of that version in both languages as release notes
+   (`tools/release_notes.py`): the in-app update dialog shows them. Installed copies are offered the installer,
+   portable ones the archive.
 
 ### Claude Code agents
 `.claude/agents/` contains four project subagents for Claude Code: `epub-parser-engineer` (`epub/`), `llm-backend-architect`
@@ -102,8 +106,12 @@ Se l'interfaccia cambia in modo visibile, rigenera gli screenshot con `python to
 1. Imposta la stessa versione in `app/__init__.py` (`__version__`) e in `pyproject.toml`: altrimenti la build della
    release fallisce.
 2. In `CHANGELOG.md` rinomina *Unreleased* / *Non ancora rilasciato* con versione e data, in entrambe le lingue.
-3. Fai il commit, poi pubblica un tag `vX.Y.Z`: GitHub Actions crea i pacchetti e pubblica la release. Incolla la sezione
-   del changelog come note della release: la finestra di aggiornamento del programma le mostra.
+3. Facoltativo ma consigliato: *Actions → Test & Build → Run workflow* su `main` crea tutti i pacchetti (setup per
+   Windows compreso) senza pubblicare nulla, così una build rotta si vede prima del tag.
+4. Fai il commit, poi pubblica un tag `vX.Y.Z`: GitHub Actions crea i pacchetti (Windows: setup `…-setup.exe` e
+   portabile `.zip`) e pubblica la release, con la sezione del changelog di quella versione in entrambe le lingue come
+   note (`tools/release_notes.py`): la finestra di aggiornamento del programma le mostra. Alle copie installate viene
+   proposto il setup, a quelle portabili l'archivio.
 
 ### Agent di Claude Code
 `.claude/agents/` contiene quattro subagent di progetto per Claude Code: `epub-parser-engineer` (`epub/`),

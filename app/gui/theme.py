@@ -80,6 +80,7 @@ QLabel[role="h2"] { font-size: 12.5pt; font-weight: 650; }
 QLabel[role="h3"] { font-size: 10.5pt; font-weight: 650; }
 QLabel[role="muted"] { color: $muted; }
 QLabel[role="faint"] { color: $faint; font-size: 9pt; }
+QLabel[role="ok"] { color: $success; font-weight: 600; }
 QLabel[role="stat"] { font-size: 15pt; font-weight: 700; }
 QLabel[role="statlabel"] { color: $faint; font-size: 8.5pt; text-transform: uppercase; letter-spacing: 0.5px; }
 QLabel[role="mono"] { font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 9pt; color: $muted; }

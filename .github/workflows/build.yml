@@ -1,7 +1,8 @@
 # ShioriShift - test e build degli eseguibili in un solo workflow
 # (sostituisce tests.yml + release.yml).
 # - push su main / pull request : solo test
-# - tag v*                      : test + build Windows, Linux, macOS (Intel e Apple Silicon) + Release GitHub
+# - tag v*                      : test + build Windows (setup + portabile), Linux, macOS (Intel e Apple Silicon)
+#                                 + Release GitHub con le note prese dal CHANGELOG
 #     es.  git tag v1.0.0 && git push origin v1.0.0
 # - a mano (Actions -> Test & Build -> Run workflow): test + build, artefatti senza release
 name: Test & Build
@@ -119,6 +120,23 @@ jobs:
           Copy-Item LICENSE, README.MD dist/ShioriShift/
           Compress-Archive -Path dist/ShioriShift -DestinationPath "ShioriShift-${{ github.ref_name }}-${{ matrix.target }}.zip"
 
+      - name: Setup di installazione (Windows, Inno Setup)
+        # dopo lo zip: la versione portabile non deve contenere installed.ini (lo scrive solo il setup)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $default = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $default)) { choco install innosetup -y --no-progress | Out-Host }
+            $iscc = $default
+          } else { $iscc = $iscc.Source }
+          $version = (Select-String -Path app/__init__.py -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$version" }
+          & $iscc /Qp "/DAppVersion=$version" "/DTag=$tag" installer/ShioriShift.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem ShioriShift-*-setup.exe | Format-Table Name, Length
+
       - name: Pacchetto (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -137,6 +155,7 @@ jobs:
           path: |
             ShioriShift-*.zip
             ShioriShift-*.tar.gz
+            ShioriShift-*-setup.exe
           if-no-files-found: error
 
   release:
@@ -147,6 +166,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -155,8 +176,13 @@ jobs:
       - name: Checksum
         run: cd dist && sha256sum ShioriShift-* > SHA256SUMS.txt
 
+      - name: Note di rilascio dal CHANGELOG
+        # la sezione della versione, in inglese e in italiano: è il testo che la finestra di aggiornamento mostra
+        run: python tools/release_notes.py "${GITHUB_REF_NAME#v}" > release_notes.md
+
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
+          body_path: release_notes.md
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

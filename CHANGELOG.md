@@ -5,6 +5,139 @@
 <a id="english"></a>
 ## 🇬🇧 English
 
+### 1.2.0 — 2026-12-11
+
+**Added**
+- **Translation session that survives a restart.** The state of the running translation (book, output file, queue,
+  time already worked, model and target language) is kept in `config/session.json`. If ShioriShift is closed or the
+  computer turns off in the middle of a book, at the next start the *Translate* page offers **Resume**. Everything
+  already validated is in the translation memory, so validated work is never lost or translated again *Stop* and closing the window now
+  offer to stop at the end of the current batch (nothing is redone) or immediately (only the batch in progress is
+  redone).
+- **Time limit per session** (option, off by default): after the chosen number of minutes of actual work (pauses do
+  not count) the translation is suspended, always at the end of the current batch and never in the middle of it.
+  The built-in engine can optionally be stopped at the same time, to free VRAM and RAM. Resuming later follows the same
+  steps as a translation that was never interrupted.
+- **Read the translated part…** while a book is being translated: ShioriShift writes a preview EPUB
+  (`<name>_anteprima.epub`, next to the output file) with the segments already translated, manual corrections
+  included, and the original text for the rest, then opens it in a built-in reader (chapters in reading order, titles
+  from the table of contents, images, ruby shown as *base (reading)*). The preview never calls the model and uses the
+  same memory keys and typography as the real job: what you read is what will end up in the book.
+  The preview is deleted when the book is completed.
+- **Action at the end**: nothing, quit ShioriShift, shut down or put the computer to sleep when the translation (or
+  the whole queue) is finished, after a countdown you can cancel. Everything is saved and the built-in engine is
+  stopped first. The action can also run when the time limit is reached.
+  For safety, *shut down* and *sleep* are never remembered: they go back to *nothing* after running, after a cancel
+  and at every start of the program; while they are active the *Translate* page shows a warning. If other work is
+  open (unsaved corrections, a download) the action asks for confirmation first.
+- **Monitor page**: translation statistics (segments done and taken from the memory, words, generated tokens, average
+  and recent tokens/s, segments per minute, estimated time left, requests, failed requests and retries, active time)
+  and system status (CPU, RAM, GPU load, VRAM, temperatures, GPU power, CPU and memory of the `llama-server` process),
+  with charts. Sources: psutil, `nvidia-smi`, sysfs/hwmon for AMD GPUs on Linux. Values the system does not
+  provide are shown as not available; on macOS some values are missing.
+- **Model updates**: ShioriShift checks whether the GGUF models downloaded from Hugging Face have changed in their
+  repository (by size, or by SHA-256 on request, which is slower) and can download the new version. The new file is
+  written as `.part` and replaces the old one only after it has been verified, so the old model stays usable until
+  the end and an interrupted download never leaves a broken GGUF. Downloads are recorded in
+  `LLM/.shiorishift_models.json`; models that do not come from Hugging Face (or are not in an `author__name` folder)
+  cannot be checked. Ollama models are compared with the official registry: when a newer version exists, ShioriShift
+  tells you to run `ollama pull <model>`.
+- **Engine updates**: a new llama.cpp release for your build (CUDA, Vulkan, Metal, CPU) is reported and can be
+  installed after stopping the engine; for Ollama the installed version is compared with the latest release on GitHub
+  and only a notice with the link is shown, because Ollama updates itself with its own installer.
+- **Automatic daily check** for model and engine updates (two options in *Settings*, both on by default). Network
+  errors during the automatic check are only logged.
+- **Collapsible sections** in *Translate*: click the title of *Translation options*, *Book queue*, *Work session* or
+  *Progress* to collapse or expand it. ShioriShift remembers which sections are collapsed.
+- **Unsaved story context**: if you change the story context (by hand, with *Analyze the book* or with the online
+  data) and switch to another page or close the program without saving, ShioriShift asks whether to save the
+  changes, discard them or stay.
+- **Case-sensitive glossary terms**: a new *Match case* column in the *Glossary* page. A term marked this way applies
+  only when written exactly like that, e.g. `Senior` → `Senpai` as a form of address without touching "my senior" or
+  "a third-year senior". Saved as `match_case` in the glossary JSON; existing terms and their translation memory
+  entries are unchanged.
+- **Book description in the metadata** (`dc:description`) is translated too, paragraph by paragraph, keeping the HTML
+  paragraphs that many EPUBs use there. Stored in the translation memory; if it fails the original stays and the
+  report says so.
+- **Per-book key that tells volumes apart.** Two volumes with the same file name (e.g. `Title - Author.epub` in
+  different folders) shared the book glossary, the story context and the memory statistics. The key is now the file
+  name plus a short fingerprint of the book (its unique identifier in the OPF, otherwise title, author and language):
+  `Title - Author_3fa2c1d0_glossary.json`. A book moved to another folder keeps its key. The files of 1.1
+  (`<file name>_glossary.json`, `_story_context.json` and the memory rows) are taken over by the first book opened
+  with that name that they belong to; when the story context names another volume, they are left alone.
+- **Japanese honorifics per book**: *Keep (Tanaka-san, Yuki-senpai)* or *Adapt to the target language (Tanaka, the
+  teacher)* in the *Story context* page, saved with the context (and shared with the other volumes of the series).
+  It applies to Japanese sources and to translations that keep the honorifics; additional instructions and the
+  glossary take precedence. Only paragraphs that contain an honorific (romanized, or さん/くん/先輩/先生… in Japanese)
+  change their memory key, so switching does not retranslate the rest.
+- **Spell check for more target languages**: word lists for English, French, Spanish, Portuguese (also Brazilian),
+  German and Dutch, with light morphology rules (endings, prefixes, Spanish enclitics, German and Dutch compounds)
+  and invented forms of irregular verbs (*teached*, *ponido*, *prendu*, *fazido*). `tools/build_wordlist.py` without
+  arguments rebuilds all shipped lists.
+- **epubcheck validation (optional)**: after writing, if [epubcheck](https://github.com/w3c/epubcheck) is installed
+  (path in *Settings*, `EPUBCHECK` variable, `epubcheck` in the PATH or the `epubcheck` Python package; Java for
+  `epubcheck.jar`), the translated EPUB is validated. When it has errors the original is validated too and only the
+  new errors go to the report. Not installed: nothing happens. *Cancel* stops the validation too (the EPUB is already
+  written). A `.bat`/`.cmd` wrapper gets a temporary copy of the EPUB with a plain name, never a path with characters
+  that `cmd.exe` would interpret (`&`, `|`, `%`…).
+- **Windows installer** next to the portable `.zip`: `ShioriShift-vX.Y.Z-windows-x64-setup.exe` (Inno Setup) installs
+  for the current user without administrator rights (or for all users), with Start menu entry and optional desktop
+  icon. The installed copy keeps models, memory, settings and logs in `%LOCALAPPDATA%\ShioriShift`, so updating or
+  uninstalling does not touch them (the uninstaller asks whether to delete them). The update check offers the
+  installer to installed copies and the archive to portable ones. `build.ps1 -Installer` builds it locally.
+- **CPU temperature hint**: when Windows gives no CPU temperature, the *Monitor* page explains how to get it
+  (LibreHardwareMonitor with the web server on), with a button to download it and one to hide the CPU temperature;
+  it can be shown again in *Settings → Appearance*. Hidden, ShioriShift also stops looking for it.
+- Release notes are taken from this changelog automatically (`tools/release_notes.py`), in both languages.
+
+**Changed**
+- **Resuming now follows the same steps as an uninterrupted run** (same batches, context and memory keys; the model
+  itself is not deterministic, so the wording can still differ where a segment had to be translated again).
+  - The translation memory is read batch by batch instead of all at the start: a segment identical to one translated
+    a moment earlier reuses that text, in a continuous run as after a suspension.
+  - The context of the previous paragraphs sent with each batch is now the last three paragraphs that come before the
+    batch in the chapter, not the last ones accepted. It depends only on the text, so it is the same after a resume.
+  - The targeted review can be resumed: the outcome of each reviewed paragraph is stored in the memory, already
+    reviewed paragraphs are not sent to the model again, and frequent words and flagged paragraphs are computed on the
+    original drafts, as in a single run. A model error during the review is not stored, so it is retried next time.
+- The estimated time left and the active time ignore pauses.
+- When llama.cpp or Ollama is already up to date, the *Models* and *Engine* pages show only a small "✓ Everything up
+  to date" mark instead of the version message (the details are in the tooltip). The full message is shown only when
+  an update exists.
+- `.gitignore`: the `Claude outputs/` folder is excluded.
+
+**Fixed**
+- **Chapters narrated by another character** (web novels and light novels that switch point of view with headers
+  such as `—Miyuki’s Perspective—`, `(Ai’s POV)`, `Side: Kondo`, `美雪視点`): the prompt always described the main
+  narrator, so female narrators were translated with masculine agreement ("sono rimasto" said by Miyuki). Now every
+  header is recognised, matched to the characters of the story context (full name, first name, alias, or a role such
+  as "Kondo's Father" / "Aida Mother"), and from there to the next header or the end of the chapter the prompt says who
+  is speaking and with which grammatical gender. A batch never mixes two narrators; the narrator is part of the
+  translation memory key, so these paragraphs are translated again with the right agreement, and everything else is
+  reused. Narrators with no gender in the story context are listed once in the report. Retranslating a segment in the
+  correction editor uses the same narrator.
+- **Italian narrative tense**: the translation switched between passato prossimo and passato remoto inside the same
+  scene, because each batch chose on its own. The Italian rules now ask for passato remoto + imperfetto for past
+  narration throughout the book (passato prossimo only in dialogue), and the review checklist fixes narrative verbs in
+  the passato prossimo, plus "un'" before masculine nouns and "ed"/"ad" before consonants.
+- After a resume, segments accepted in an earlier run although they did not follow the glossary were missing from the
+  report; the "glossary not followed" entries are now rebuilt.
+- Two messages of the *Translate* page were shown in Italian in the English interface: "No remaining issues: all
+  corrections have been applied." and "Report not found:".
+- On Windows the CPU temperature was often missing from the *Monitor* page (both in *System* and in the chart). It
+  was read only from LibreHardwareMonitor/OpenHardwareMonitor or from an ACPI class that needs administrator rights,
+  and after the first failure ShioriShift never looked again. New sources: the LibreHardwareMonitor web server
+  (`http://127.0.0.1:8085`) and the Windows "Thermal Zone Information" counter, which works without administrator
+  rights. When no source answers, the search is repeated every 5 minutes. The tooltip of the value shows its source.
+  On some PCs Windows provides no CPU temperature at all; there the page explains how to get it with
+  LibreHardwareMonitor.
+- The CPU temperature from the LibreHardwareMonitor web server could stay "n/a" even with the server running:
+  the request went through the Windows system proxy, a BOM at the start of the answer made the JSON unreadable
+  without any message, and after a failed search the server was asked again only after 5 minutes. Now the request
+  to `127.0.0.1` ignores proxies, the BOM is accepted, the web server is retried every 15 seconds (PowerShell still
+  every 5 minutes) and the log says why it is not usable. Recent LibreHardwareMonitor versions no longer publish the
+  sensors through WMI, so the web server is the way to go.
+
 ### 1.1.0 — 2026-12-05
 
 **Added**
@@ -186,6 +319,143 @@ First public release, rewritten from scratch by **LainX84** starting from an ear
 
 <a id="italiano"></a>
 ## 🇮🇹 Italiano
+
+### 1.2.0 — 2026-12-11
+
+**Aggiunto**
+- **Sessione di traduzione che sopravvive a un riavvio.** Lo stato della traduzione in corso (libro, file di
+  destinazione, coda, tempo già lavorato, modello e lingua di arrivo) viene tenuto in `config/session.json`. Se
+  ShioriShift si chiude o il computer si spegne a metà libro, al successivo avvio la pagina *Traduci* propone
+  **Riprendi**. Tutto ciò che era già stato validato è nella memoria di traduzione: il lavoro validato non si perde
+  e non viene ritradotto *Interrompi* e la chiusura della finestra
+  ora offrono di fermarsi a fine lotto (non si rifà nulla) o subito (si rifà solo il lotto in corso).
+- **Limite di tempo per sessione** (opzione, disattivata di serie): dopo i minuti scelti di lavoro effettivo (le
+  pause non contano) la traduzione viene sospesa, sempre alla fine del lotto in corso e mai a metà. Facoltativamente
+  si spegne anche il motore integrato, per liberare VRAM e RAM. Riprendendo più tardi si seguono gli stessi passi
+  di una traduzione mai interrotta.
+- **Leggi la parte tradotta…** mentre il libro si sta traducendo: ShioriShift scrive un EPUB di anteprima
+  (`<nome>_anteprima.epub`, accanto al file di destinazione) con i segmenti già tradotti, correzioni manuali comprese,
+  e il testo originale per il resto, poi lo apre in un lettore integrato (capitoli nell'ordine di lettura, titoli
+  dall'indice, immagini, ruby reso come *base (lettura)*). L'anteprima non chiama mai il modello e usa le stesse chiavi
+  della memoria e la stessa tipografia del lavoro vero: ciò che leggi è ciò che finirà nel libro.
+  L'anteprima viene eliminata quando il libro è completato.
+- **Azione al termine**: nessuna, chiudi ShioriShift, spegni o sospendi il computer quando la traduzione (o l'intera
+  coda) è finita, dopo un conto alla rovescia che si può annullare. Prima si salva tutto e si ferma il motore
+  integrato. L'azione può partire anche quando si raggiunge il limite di tempo.
+  Per sicurezza *spegni* e *sospendi* non vengono mai ricordate: tornano a *nessuna* dopo l'esecuzione, dopo un
+  annullamento e a ogni avvio del programma; mentre sono attive la pagina *Traduci* mostra un avviso. Se c'è altro
+  lavoro aperto (correzioni non salvate, un download) l'azione chiede prima conferma.
+- **Pagina Monitor**: statistiche della traduzione (segmenti completati e presi dalla memoria, parole, token generati,
+  token/s medi e recenti, segmenti al minuto, tempo residuo stimato, richieste, richieste fallite e nuovi tentativi,
+  tempo attivo) e stato del sistema (CPU, RAM, carico della GPU, VRAM, temperature, consumo della GPU, CPU e memoria
+  del processo `llama-server`), con grafici. Fonti: psutil, `nvidia-smi`, sysfs/hwmon per le GPU AMD su Linux.
+  I valori che il sistema non fornisce risultano non disponibili; su macOS alcuni valori mancano.
+- **Aggiornamenti dei modelli**: ShioriShift controlla se i modelli GGUF scaricati da Hugging Face sono cambiati nel
+  loro repository (per dimensione, oppure per impronta SHA-256 su richiesta, più lenta) e può scaricare la nuova
+  versione. Il nuovo file viene scritto come `.part` e sostituisce il vecchio solo dopo la verifica: il modello
+  vecchio resta usabile fino alla fine e un download interrotto non lascia mai un GGUF rovinato. I download vengono
+  annotati in `LLM/.shiorishift_models.json`; i modelli che non vengono da Hugging Face (o che non stanno in una
+  cartella `autore__nome`) non si possono controllare. I modelli di Ollama vengono confrontati con il registro
+  ufficiale: se c'è una versione più recente, ShioriShift indica di eseguire `ollama pull <modello>`.
+- **Aggiornamenti del motore**: una nuova release di llama.cpp per la tua build (CUDA, Vulkan, Metal, CPU) viene
+  segnalata e si può installare dopo aver fermato il motore; per Ollama la versione installata viene confrontata con
+  l'ultima release su GitHub e compare solo un avviso con il link, perché Ollama si aggiorna da sé con il suo
+  programma di installazione.
+- **Controllo automatico giornaliero** degli aggiornamenti di modelli e motore (due opzioni in *Impostazioni*,
+  entrambe attive di serie). Gli errori di rete durante il controllo automatico finiscono solo nel log.
+- **Sezioni contraibili** in *Traduci*: un clic sul titolo di *Opzioni di traduzione*, *Coda di libri*, *Sessione di
+  lavoro* o *Avanzamento* la contrae o la riapre. ShioriShift ricorda quali sezioni sono contratte.
+- **Contesto della storia non salvato**: se modifichi il contesto della storia (a mano, con *Analizza il libro* o con
+  i dati online) e passi a un'altra pagina o chiudi il programma senza salvare, ShioriShift chiede se salvare le
+  modifiche, scartarle o restare.
+- **Termini del glossario con le maiuscole esatte**: nuova colonna *Maiuscole esatte* nella pagina *Glossario*. Un
+  termine così vale solo scritto esattamente in quel modo, per esempio `Senior` → `Senpai` come appellativo senza
+  toccare «my senior» o «a third-year senior». Salvato come `match_case` nel JSON del glossario; i termini esistenti e
+  le loro voci nella memoria di traduzione non cambiano.
+- **Descrizione del libro nei metadati** (`dc:description`) tradotta anch'essa, paragrafo per paragrafo, mantenendo i
+  paragrafi HTML che molti EPUB usano lì. Salvata nella memoria di traduzione; se non riesce resta l'originale e il
+  report lo segnala.
+- **Chiave per libro che distingue i volumi.** Due volumi con lo stesso nome di file (es. `Titolo - Autore.epub` in
+  cartelle diverse) condividevano il glossario del libro, il contesto della storia e il conteggio della memoria. La
+  chiave ora è il nome del file più una breve impronta del libro (l'identificatore univoco dell'OPF, altrimenti
+  titolo, autore e lingua): `Titolo - Autore_3fa2c1d0_glossary.json`. Un libro spostato in un'altra cartella mantiene
+  la sua chiave. I file della 1.1 (`<nome del file>_glossary.json`, `_story_context.json` e le righe della memoria)
+  vengono presi dal primo libro aperto con quel nome a cui appartengono; se il contesto indica un altro volume
+  restano dove sono.
+- **Onorifici giapponesi per libro**: *Mantieni (Tanaka-san, Yuki-senpai)* o *Adatta alla lingua d'arrivo (Tanaka,
+  il professore)* nella pagina *Contesto della storia*, salvato con il contesto (e condiviso con gli altri volumi della
+  serie). Vale per gli originali giapponesi e per le traduzioni che conservano gli onorifici; istruzioni aggiuntive e
+  glossario hanno la precedenza. Cambiano chiave nella memoria solo i paragrafi che contengono un onorifico
+  (romanizzato, o さん/くん/先輩/先生… in giapponese), quindi cambiando scelta il resto non viene ritradotto.
+- **Controllo ortografico per altre lingue d'arrivo**: elenchi di parole per inglese, francese, spagnolo, portoghese
+  (anche del Brasile), tedesco e olandese, con regole di morfologia leggere (desinenze, prefissi, enclitici spagnoli,
+  parole composte tedesche e olandesi) e le forme inventate dei verbi irregolari (*teached*, *ponido*, *prendu*,
+  *fazido*). `tools/build_wordlist.py` senza argomenti rigenera tutti gli elenchi distribuiti.
+- **Validazione con epubcheck (facoltativa)**: dopo la scrittura, se [epubcheck](https://github.com/w3c/epubcheck) è
+  installato (percorso in *Impostazioni*, variabile `EPUBCHECK`, `epubcheck` nel PATH o pacchetto Python `epubcheck`;
+  Java per `epubcheck.jar`), l'EPUB tradotto viene validato. Se ha errori si valida anche l'originale e nel report
+  finiscono solo quelli nuovi. Se non è installato non succede nulla. *Annulla* interrompe anche la validazione
+  (l'EPUB è già scritto). A uno script `.bat`/`.cmd` viene passata una copia temporanea dell'EPUB con un nome semplice,
+  mai un percorso con caratteri che `cmd.exe` interpreterebbe (`&`, `|`, `%`…).
+- **Setup per Windows** accanto allo `.zip` portabile: `ShioriShift-vX.Y.Z-windows-x64-setup.exe` (Inno Setup) installa
+  per l'utente corrente senza diritti di amministratore (o per tutti gli utenti), con la voce nel menu Start e l'icona
+  sul desktop facoltativa. La copia installata tiene modelli, memoria, impostazioni e log in
+  `%LOCALAPPDATA%\ShioriShift`, quindi aggiornare o disinstallare non li tocca (la disinstallazione chiede se
+  eliminarli). Il controllo degli aggiornamenti propone il setup alle copie installate e l'archivio a quelle
+  portabili. `build.ps1 -Installer` lo crea anche in locale.
+- **Avviso sulla temperatura della CPU**: quando Windows non la fornisce, la pagina *Monitor* spiega come ottenerla
+  (LibreHardwareMonitor con il server web attivo), con un pulsante per scaricarlo e uno per nascondere la temperatura
+  della CPU; si può rimostrare in *Impostazioni → Aspetto*. Se è nascosta ShioriShift smette anche di cercarla.
+- Le note di rilascio vengono prese automaticamente da questo changelog (`tools/release_notes.py`), in entrambe le lingue.
+
+**Modificato**
+- **Riprendere ora segue gli stessi passi di una corsa mai interrotta** (stessi lotti, contesto e chiavi della
+  memoria; il modello non è deterministico, quindi dove un segmento va ritradotto il testo può comunque cambiare).
+  - La memoria di traduzione si consulta lotto per lotto invece che tutta all'inizio: un segmento identico a uno
+    tradotto poco prima riusa quel testo, sia in un'esecuzione continua sia dopo una sospensione.
+  - Il contesto dei paragrafi precedenti inviato con ogni lotto è ora formato dagli ultimi tre paragrafi che precedono
+    il lotto nel capitolo, non dagli ultimi accettati. Dipende solo dal testo, quindi è uguale dopo una ripresa.
+  - La revisione mirata è riprendibile: l'esito di ogni paragrafo rivisto viene salvato nella memoria, i paragrafi già
+    rivisti non tornano al modello e le parole frequenti e i paragrafi segnalati si calcolano sulle bozze originali,
+    come in una corsa unica. Un errore del modello durante la revisione non viene salvato, così la volta dopo si riprova.
+- Il tempo residuo stimato e il tempo attivo non contano le pause.
+- Quando llama.cpp o Ollama sono già aggiornati, le pagine *Modelli* e *Motore* mostrano solo un piccolo segno
+  «✓ Tutto aggiornato» al posto del messaggio con le versioni (i dettagli sono nel tooltip). Il messaggio completo
+  compare solo quando c'è un aggiornamento.
+- `.gitignore`: esclusa la cartella `Claude outputs/`.
+
+**Corretto**
+- **Capitoli narrati da un altro personaggio** (web novel e light novel che cambiano punto di vista con intestazioni
+  come `—Miyuki’s Perspective—`, `(Ai’s POV)`, `Side: Kondo`, `美雪視点`): il prompt descriveva sempre il narratore
+  principale, quindi le narratrici venivano tradotte al maschile («sono rimasto» detto da Miyuki). Ora ogni
+  intestazione viene riconosciuta e collegata ai personaggi del contesto della storia (nome completo, nome proprio,
+  alias o un ruolo come «Kondo's Father» / «Aida Mother»), e da lì fino all'intestazione successiva o alla fine del
+  capitolo il prompt dice chi parla e con quale genere grammaticale. Un lotto non mescola mai due narratori; il
+  narratore fa parte della chiave della memoria di traduzione, quindi questi paragrafi vengono ritradotti con la
+  concordanza giusta e tutto il resto viene riusato. I narratori senza genere nel contesto della storia sono elencati
+  una volta nel report. La ritraduzione di un segmento nell'editor delle correzioni usa lo stesso narratore.
+- **Tempi narrativi in italiano**: la traduzione passava dal passato prossimo al passato remoto nella stessa scena,
+  perché ogni lotto sceglieva per conto suo. Le regole per l'italiano chiedono ora passato remoto + imperfetto per la
+  narrazione al passato in tutto il libro (passato prossimo solo nei dialoghi), e la lista di controllo della
+  revisione corregge i verbi narrativi al passato prossimo, oltre a «un'» davanti ai nomi maschili e «ed»/«ad»
+  davanti a consonante.
+- Dopo una ripresa mancavano nel report i segmenti accettati in un'esecuzione precedente pur non rispettando il
+  glossario; le voci «glossario non rispettato» ora vengono ricostruite.
+- Due messaggi della pagina *Traduci* comparivano in italiano nell'interfaccia inglese: «Nessuna segnalazione residua:
+  tutte le correzioni sono state applicate.» e «Report non trovato:».
+- Su Windows la temperatura della CPU spesso mancava nella pagina *Monitor* (sia in *Sistema* sia nel grafico). Veniva
+  letta solo da LibreHardwareMonitor/OpenHardwareMonitor o da una classe ACPI che richiede i diritti di
+  amministratore, e dopo il primo fallimento ShioriShift non la cercava più. Nuove fonti: il server web di
+  LibreHardwareMonitor (`http://127.0.0.1:8085`) e il contatore «Thermal Zone Information» di Windows, che funziona
+  senza diritti di amministratore. Se nessuna fonte risponde, la ricerca si ripete ogni 5 minuti. Il tooltip del
+  valore indica la fonte. Su alcuni PC Windows non fornisce alcuna temperatura della CPU; lì la pagina spiega come
+  ottenerla con LibreHardwareMonitor.
+- La temperatura della CPU dal server web di LibreHardwareMonitor poteva restare «n/d» anche con il server attivo:
+  la richiesta passava dal proxy di sistema di Windows, un BOM all'inizio della risposta rendeva il JSON illeggibile
+  senza alcun messaggio, e dopo una ricerca fallita il server veniva interrogato di nuovo solo dopo 5 minuti. Ora la
+  richiesta a `127.0.0.1` ignora i proxy, il BOM è accettato, il server web viene riprovato ogni 15 secondi
+  (PowerShell sempre ogni 5 minuti) e il log dice perché non è utilizzabile. Le versioni recenti di
+  LibreHardwareMonitor non pubblicano più i sensori tramite WMI: la strada è il server web.
 
 ### 1.1.0 — 2026-12-05
 

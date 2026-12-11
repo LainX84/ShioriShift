@@ -38,6 +38,8 @@ class CorrectionEditor(QDialog):
         self._segments: dict[int, Segment | None] = {}
         self._current: ReportItem | None = None
         self._busy = False
+        self._work_key = f"editor-{id(self)}"
+        self.finished.connect(lambda _=0: self.state.set_open_work(self._work_key, None))
         self.setWindowTitle(t("Correggi i segmenti — {name}", name=report.output_path.name))
         self.resize(1180, 720)
 
@@ -134,6 +136,8 @@ class CorrectionEditor(QDialog):
         n = sum(1 for i in self.report.items if i.edited is not None)
         self.save_btn.setText(t("Salva nell'EPUB ({n})", n=n))
         self.save_btn.setEnabled(n > 0 and not self._busy)
+        # le correzioni non salvate sono lavoro aperto: l'azione al termine di una traduzione non deve ignorarle
+        self.state.set_open_work(self._work_key, t("Editor delle correzioni con {n} modifiche non salvate", n=n) if n else None)
 
     def _segment(self, item: ReportItem) -> Segment | None:
         key = id(item)

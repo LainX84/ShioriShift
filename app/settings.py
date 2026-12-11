@@ -83,6 +83,8 @@ class TranslationSettings:
     spell_check: bool = True  # segnala nel report le parole che non esistono (elenco di parole della lingua)
     review_flagged: bool = True  # revisione mirata con il modello solo sui segmenti con parole sospette
     max_retries: int = 2
+    epubcheck: bool = True  # valida l'EPUB scritto con epubcheck, se installato (errori nuovi nel report)
+    epubcheck_path: str = ""  # epubcheck.jar, cartella o eseguibile; vuoto = ricerca automatica
 
 
 @dataclass(slots=True)
@@ -98,8 +100,26 @@ class AppSettings:
     include_prereleases: bool = False  # considera anche le versioni di anteprima (es. v1.2.0-beta.1)
     skipped_version: str = ""  # versione che l'utente ha scelto di ignorare
     last_update_check: float = 0.0  # timestamp dell'ultimo controllo riuscito
+    # --- sessioni di lavoro (1.2.0)
+    session_limit_minutes: int = 0  # durata massima di una sessione di traduzione (0 = nessun limite)
+    unload_on_limit: bool = True  # raggiunto il limite: spegne il motore e libera VRAM/RAM
+    end_action: str = "none"  # none | close | shutdown | sleep: cosa fare al termine della traduzione/coda
+    end_action_on_limit: bool = False  # esegue l'azione finale anche quando si raggiunge il limite di tempo
+    # --- aggiornamenti di modelli e motore (1.2.0)
+    check_model_updates: bool = True  # controlla (al massimo una volta al giorno) se i modelli GGUF sono cambiati
+    check_engine_updates: bool = True  # controlla nuove versioni di llama.cpp / Ollama
+    last_model_check: float = 0.0
+    last_engine_check: float = 0.0
+    # --- interfaccia (1.2.0)
+    collapsed_sections: str = ""  # sezioni contratte della pagina Traduci, separate da virgola (options,queue,session,progress)
+    show_cpu_temp: bool = True  # temperatura CPU nel Monitor; disattivabile dove il sistema non la fornisce
     engine: EngineSettings = field(default_factory=EngineSettings)
     translation: TranslationSettings = field(default_factory=TranslationSettings)
+
+
+def collapsed_sections(settings: AppSettings) -> set[str]:
+    """Chiavi delle sezioni contratte dall'utente (AppSettings.collapsed_sections)."""
+    return {k.strip() for k in str(settings.collapsed_sections or "").split(",") if k.strip()}
 
 
 def _fill(cls: type, data: dict[str, Any]) -> Any:

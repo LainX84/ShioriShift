@@ -19,6 +19,7 @@ from app.epub.book import EpubBook
 from app.llm import LLMClient, create_client
 from app.models.hardware import HardwareInfo
 from app.paths import cache_dir, config_dir, context_dir, default_models_dir
+from app.session import SessionStore
 from app.settings import AppSettings, SecretStore, SettingsManager
 
 log = logging.getLogger(__name__)
@@ -50,11 +51,18 @@ class AppState(QObject):
     output_changed = Signal()  # cambiata la cartella di destinazione predefinita
     update_checked = Signal(object, str)  # (CheckResult | None, messaggio di errore) a fine verifica
     update_found = Signal(object)  # UpdateInfo da segnalare nella barra laterale, None = nascondi
+    job_changed = Signal()  # iniziato/finito un TranslationJob (current_job); usato dal Monitor
 
     def __init__(self) -> None:
         super().__init__()
         self.settings_manager = SettingsManager()
         self.settings: AppSettings = self.settings_manager.load()
+        # «Spegni/Sospendi il computer» non devono mai sopravvivere a un riavvio del programma
+        self.end_action_reset = ""  # azione che è stata riportata su «Nessuna» all'avvio (per il suggerimento nella pagina Traduci)
+        if self.settings.end_action in ("shutdown", "sleep"):
+            self.end_action_reset = self.settings.end_action
+            self.settings.end_action = "none"
+            self.settings_manager.save(self.settings)
         self.secrets = SecretStore()
         self.hardware: HardwareInfo | None = None
         self.memory = TranslationMemory(cache_dir() / "translation_memory_v2.db")
@@ -65,6 +73,10 @@ class AppState(QObject):
         self.series_glossary = Glossary()
         self.story: StoryContext | None = None
         self.translating = False
+        self.current_job = None  # TranslationJob in esecuzione (impostato dalla pagina Traduci), None altrimenti
+        self.session_store = SessionStore()  # sessione di traduzione su disco (config/session.json)
+        # altro lavoro aperto nell'app (chiave → descrizione già tradotta): lo impostano le pagine, lo legge l'azione finale
+        self._open_work: dict[str, str] = {}
         self._client: LLMClient | None = None
         self._client_sig: tuple | None = None
         self._engine_lock = threading.Lock()
@@ -75,6 +87,18 @@ class AppState(QObject):
         from app.models.benchmark import BenchmarkStore
 
         self.benchmarks = BenchmarkStore(config_dir() / "benchmarks.json")
+
+    # ------------------------------------------------------------ altro lavoro
+    def set_open_work(self, key: str, description: str | None) -> None:
+        """Segnala (descrizione) o toglie (None) un lavoro aperto che l'azione finale non deve interrompere."""
+        if description:
+            self._open_work[key] = description
+        else:
+            self._open_work.pop(key, None)
+
+    def open_work(self) -> list[str]:
+        """Descrizioni del lavoro aperto: editor con modifiche non salvate, download o installazioni in corso."""
+        return list(self._open_work.values())
 
     # -------------------------------------------------------------- settings
     def save_settings(self) -> None:
@@ -154,7 +178,8 @@ class AppState(QObject):
     # ------------------------------------------------------------------ book
     @property
     def book_key(self) -> str:
-        return self.book.path.stem if self.book else ""
+        """Nome del file + impronta del libro: volumi con lo stesso nome di file non si mescolano più."""
+        return self.book.book_key if self.book else ""
 
     @property
     def series_key(self) -> str:
@@ -177,6 +202,7 @@ class AppState(QObject):
     def open_book(self, path: Path) -> EpubBook:
         book = EpubBook.open(path)
         self.book = book
+        self._adopt_legacy_files(book)
         self.book_glossary = Glossary.load(self.book_glossary_path())
         self.series_glossary = Glossary.load(self.series_glossary_path())
         self.story = self._load_story(book)
@@ -186,6 +212,34 @@ class AppState(QObject):
         self.context_changed.emit()
         self.glossary_changed.emit()
         return book
+
+    def _adopt_legacy_files(self, book: EpubBook) -> None:
+        """Fino alla 1.1 glossario e contesto del libro erano «<nome del file>_….json» e la memoria usava il solo
+        nome del file: due volumi con lo stesso nome li condividevano. Il primo libro aperto con quel nome che
+        risulta loro (stesso volume, se il contesto lo dice) li prende con la nuova chiave; gli altri partono puliti."""
+        old, new = book.path.stem, book.book_key
+        folder = context_dir()
+        story_old = folder / f"{old}_story_context.json"
+        if story_old.exists():
+            ctx = StoryContext.load(story_old)
+            vol, other = volume_number(book.metadata.title or old), volume_number(ctx.title) if ctx else None
+            if vol is not None and other is not None and vol != other:
+                log.info("Contesto «%s» di un altro volume: non viene assegnato a «%s»", story_old.name, new)
+                return  # appartiene a un altro volume con lo stesso nome di file: niente da prendere
+        adopted = False
+        for suffix in ("_glossary.json", "_story_context.json"):
+            src, dst = folder / f"{old}{suffix}", folder / f"{new}{suffix}"
+            if src.exists() and not dst.exists():
+                try:
+                    src.replace(dst)
+                    adopted = True
+                    log.info("File del libro rinominato con la nuova chiave: %s -> %s", src.name, dst.name)
+                except OSError as exc:
+                    log.warning("Impossibile rinominare %s: %s", src, exc)
+        if adopted or self.memory.count_for_book(new) == 0:
+            moved = self.memory.rename_book(old, new)
+            if moved:
+                log.info("Memoria di traduzione: %d righe di «%s» assegnate a «%s»", moved, old, new)
 
     def _load_story(self, book: EpubBook) -> StoryContext | None:
         """Contesto del libro, accanto all'EPUB o della serie.
@@ -208,6 +262,11 @@ class AppState(QObject):
         if series is not None and volume_number(series.title) not in (None, vol):
             series.title = title  # personaggi e termini valgono per la serie, il titolo no
         return series
+
+    def reload_story(self) -> None:
+        """Rilegge il contesto salvato su disco, scartando quello in memoria (modifiche non salvate)."""
+        self.story = self._load_story(self.book) if self.book is not None else None
+        self.context_changed.emit()
 
     def save_story(self, ctx: StoryContext) -> None:
         self.story = ctx
@@ -313,6 +372,15 @@ class AppState(QObject):
             self._client_sig = sig
             self._set_engine("ready", client.describe())
             return client
+
+    def engine_pid(self) -> int | None:
+        """PID del processo llama-server del motore integrato (None se spento o con altri provider)."""
+        client = self._client
+        return getattr(client, "pid", None) if client is not None else None
+
+    def set_current_job(self, job) -> None:  # noqa: ANN001 - TranslationJob | None, da qualsiasi thread
+        self.current_job = job
+        self.job_changed.emit()
 
     # ------------------------------------------------------------ benchmark
     def bench_key(self, model_path: Path | None = None) -> str:

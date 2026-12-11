@@ -30,17 +30,23 @@ def _literal_keys() -> set[str]:
 
 def _dynamic_keys() -> set[str]:
     from app.gui.main_window import NAV, STATE_TEXT
-    from app.gui.page_context import GENDER_LABELS, POV_LABELS
+    from app.gui.page_context import GENDER_LABELS, HONORIFIC_LABELS, POV_LABELS
     from app.gui.page_engine import DESCRIPTIONS
 
     keys = {x[2] for x in NAV} | set(STATE_TEXT.values()) | set(DESCRIPTIONS.values())
-    keys |= set(GENDER_LABELS.values()) | set(POV_LABELS.values()) | set(PROVIDERS.values()) | set(QUALITY_PRESETS.values())
+    keys |= set(GENDER_LABELS.values()) | set(POV_LABELS.values()) | set(HONORIFIC_LABELS.values()) | set(PROVIDERS.values()) | set(QUALITY_PRESETS.values())
     from app.engine.translation_models import PROMPT_FORMATS
 
     keys |= set(PROMPT_FORMATS.values())
     from app.engine.review_export import CHECKS
 
     keys |= set(CHECKS.values())
+    from app.system_actions import END_ACTIONS
+
+    keys |= set(END_ACTIONS.values())
+    from app.gui.page_monitor import TEMP_SOURCES
+
+    keys |= set(TEMP_SOURCES.values())
     keys |= {lang.label for lang in LANGUAGES} | {m.notes for m in CATALOG} | {tag for m in CATALOG for tag in m.tags}
     return keys
 

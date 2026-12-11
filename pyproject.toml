@@ -1,6 +1,6 @@
 [project]
 name = "shiorishift"
-version = "1.1.0"
+version = "1.2.0"
 description = "EPUB translator powered by local LLMs (built-in llama.cpp, Ollama, LM Studio) and cloud APIs"
 readme = "README.MD"
 requires-python = ">=3.11.4"  # tarfile.extractall(filter="data")

@@ -228,6 +228,20 @@ class OpenAICompatClient(LLMClient):
             return None
 
 
+def ollama_version(url: str, session: requests.Session | None = None, timeout: float = 3.0) -> str:
+    """Versione del server Ollama (``/api/version``); stringa vuota se non raggiungibile. Mai eccezioni."""
+    base = url.rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    try:
+        resp = (session or requests).get(f"{base}/api/version", timeout=timeout)
+        if resp.status_code != 200:
+            return ""
+        return str(resp.json().get("version") or "").strip()
+    except (requests.RequestException, ValueError, AttributeError):
+        return ""
+
+
 class OllamaClient(LLMClient):
     """API nativa di Ollama: permette di impostare num_ctx (l'endpoint /v1 non lo consente
     e Ollama tronca silenziosamente il prompt a 2048-4096 token: causa principale di
@@ -252,6 +266,10 @@ class OllamaClient(LLMClient):
             return sorted(m["name"] for m in _json_body(resp, "Ollama").get("models", []))
         except requests.RequestException as exc:
             raise LLMConnectionError(t("{name} non raggiungibile su {url}: {exc}", name="Ollama", url=self.base_url, exc=exc)) from exc
+
+    def version(self) -> str:
+        """Versione del server Ollama ("" se non raggiungibile)."""
+        return ollama_version(self.base_url, self._session)
 
     def start(self, status=None, cancel=None) -> None:  # noqa: ANN001
         if not self.model:

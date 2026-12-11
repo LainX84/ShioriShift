@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QTableWidget,
     QTableWidgetItem,
@@ -28,6 +29,7 @@ from app.gui.widgets import Banner, Card, Page, button, label, run_task
 
 GENDER_LABELS = {"female": "Femminile", "male": "Maschile", "unknown": "Non specificato"}
 POV_LABELS = {"first_person": "Prima persona", "third_person": "Terza persona", "mixed": "Mista", "unknown": "Non specificato"}
+HONORIFIC_LABELS = {"keep": "Mantieni (Tanaka-san, Yuki-senpai)", "adapt": "Adatta alla lingua d'arrivo (Tanaka, il professore)"}
 
 
 def _combo(options: dict[str, str]) -> QComboBox:
@@ -41,6 +43,8 @@ class ContextPage(Page):
     def __init__(self, state: AppState) -> None:
         super().__init__(t("Contesto della storia"), t("Narratore, genere dei personaggi e termini ricorrenti: aiutano il modello a usare le concordanze giuste (es. «sono stata» vs «sono stato»)."))
         self.state = state
+        self._baseline: tuple | None = None  # campi come sono stati caricati/salvati: per riconoscere le modifiche
+        self._unsaved_result = False  # analisi o dati online applicati ma non ancora salvati
 
         self.empty = Banner()
         self.add(self.empty)
@@ -95,7 +99,12 @@ class ContextPage(Page):
         form.addRow(t("Punto di vista"), self.pov)
         form.addRow(t("Narratore"), self.narrator)
         form.addRow(t("Genere del narratore"), self.narrator_gender)
+        self.honorifics = _combo(HONORIFIC_LABELS)
+        self.honorifics.setToolTip(t("Vale per gli onorifici giapponesi (-san, -kun, -chan, -sama, -senpai, -sensei…), anche "
+                                     "nelle traduzioni inglesi che li conservano. Le istruzioni aggiuntive e il glossario "
+                                     "hanno la precedenza."))
         form.addRow(t("Note di stile"), self.style)
+        form.addRow(t("Onorifici giapponesi"), self.honorifics)
         narr.add_layout(form)
         self.add(narr)
 
@@ -144,7 +153,7 @@ class ContextPage(Page):
         self.reload()
 
     # ------------------------------------------------------------------ load
-    def reload(self) -> None:
+    def reload(self, keep_baseline: bool = False) -> None:
         has_book = self.state.book is not None
         if not has_book:
             self.empty.show_message(t("Apri un libro nella sezione «Traduci» per modificarne il contesto."), "info")
@@ -160,12 +169,63 @@ class ContextPage(Page):
         self.narrator.setText(ctx.narrator)
         self.narrator_gender.setCurrentIndex(max(0, self.narrator_gender.findData(ctx.narrator_gender)))
         self.style.setPlainText(ctx.style_notes)
+        self.honorifics.setCurrentIndex(max(0, self.honorifics.findData(ctx.honorifics)))
         self.chars.setRowCount(0)
         for c in ctx.characters:
             self._add_char(c)
         self.terms.setRowCount(0)
         for k, v in ctx.terms.items():
             self._add_term(k, v)
+        if not keep_baseline:
+            self._baseline = self._snapshot()
+            self._unsaved_result = False
+
+    # -------------------------------------------------------- modifiche non salvate
+    def _snapshot(self) -> tuple:
+        """I campi modificabili, normalizzati: due snapshot uguali = nessuna modifica."""
+        ctx = self.collect()
+        chars = tuple((c.name, tuple(c.aliases), c.gender, c.note) for c in ctx.characters)
+        return (ctx.point_of_view, ctx.narrator, ctx.narrator_gender, ctx.style_notes, ctx.honorifics, ctx.search_title,
+                ctx.wiki_url,
+                chars, tuple(sorted(ctx.terms.items())))
+
+    def is_dirty(self) -> bool:
+        """True se ci sono modifiche (a mano, da analisi o dati online) non ancora salvate."""
+        if self.state.book is None:
+            return False
+        return self._unsaved_result or self._snapshot() != self._baseline
+
+    def discard_changes(self) -> None:
+        """Torna al contesto salvato su disco."""
+        self.state.reload_story()  # context_changed → reload(): ricarica i campi e lo snapshot
+
+    def _ask_unsaved(self) -> str:
+        """"save", "discard" o "cancel". Sostituibile nei test."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(t("Contesto della storia"))
+        box.setText(t("Il contesto della storia ha modifiche non salvate. Vuoi salvarle?"))
+        save = box.addButton(t("Salva"), QMessageBox.ButtonRole.AcceptRole)
+        discard = box.addButton(t("Non salvare"), QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(t("Annulla"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(save)
+        box.setEscapeButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        return "save" if clicked is save else "discard" if clicked is discard else "cancel"
+
+    def confirm_leave(self) -> bool:
+        """Prima di cambiare scheda o chiudere: chiede se salvare. False = l'utente ha annullato."""
+        if not self.is_dirty():
+            return True
+        choice = self._ask_unsaved()
+        if choice == "save":
+            self.save()
+            return True
+        if choice == "discard":
+            self.discard_changes()
+            return True
+        return False
 
     def _add_char(self, c: Character) -> None:
         row = self.chars.rowCount()
@@ -226,6 +286,7 @@ class ContextPage(Page):
             terms=terms,
             style_notes=self.style.toPlainText().strip(),
             summary=old.summary if old else "",
+            honorifics=self.honorifics.currentData() or "keep",
             search_title=self.search_title.text().strip(),
             wiki_url=self.wiki_url.text().strip(),
             web_sources=list(old.web_sources) if old else [],
@@ -300,7 +361,8 @@ class ContextPage(Page):
             self.web_btn.setEnabled(True)
             self.analyze_btn.setEnabled(True)
             self.state.story = ctx
-            self.reload()
+            self.reload(keep_baseline=True)
+            self._unsaved_result = True
             self.analyze_status.setText(
                 self._web_summary(ref) + " " + t("{added} personaggi aggiunti, {completed} completati. Controlla e premi «Salva contesto».",
                                                  added=added, completed=completed))
@@ -349,6 +411,7 @@ class ContextPage(Page):
             if ref is not None:
                 ctx, _added, _completed = apply_reference(ctx, ref)
             ctx.search_title, ctx.wiki_url = keep.search_title, keep.wiki_url
+            ctx.honorifics = keep.honorifics  # scelta dell'utente, non del modello
             return ctx, note
 
         def done(result: object) -> None:
@@ -357,7 +420,8 @@ class ContextPage(Page):
             self.web_btn.setEnabled(True)
             assert isinstance(ctx, StoryContext)
             self.state.story = ctx
-            self.reload()
+            self.reload(keep_baseline=True)
+            self._unsaved_result = True
             self.analyze_status.setText(" ".join(x for x in (note, t("Analisi completata: controlla i dati e premi «Salva contesto».")) if x))
 
         def fail(msg: str) -> None:

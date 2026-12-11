@@ -23,6 +23,15 @@ def user_data_dir() -> Path:
     return base / "ShioriShift"
 
 
+#: file che l'installer per Windows mette accanto all'eseguibile: versione installata, non portabile
+INSTALLED_MARKER = "installed.ini"
+
+
+def is_installed() -> bool:
+    """True per l'eseguibile installato con il setup per Windows (non per la versione portabile né da sorgente)."""
+    return bool(getattr(sys, "frozen", False)) and (app_root() / INSTALLED_MARKER).exists()
+
+
 def _writable(folder: Path) -> bool:
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -39,13 +48,14 @@ def data_dir() -> Path:
 
     Da sorgente e con l'eseguibile portabile (Windows, Linux) i dati stanno accanto al programma.
     Su macOS l'app è un pacchetto .app di sola lettura: i dati vanno in ~/Library/Application Support.
-    Lo stesso vale se la cartella del programma non è scrivibile (es. installato in Program Files o /opt).
+    Lo stesso vale per la versione installata con il setup di Windows (programma e dati separati: aggiornare
+    o disinstallare non tocca modelli, memoria e impostazioni) e se la cartella del programma non è scrivibile.
     """
     override = os.environ.get("SHIORISHIFT_DATA")
     if override:
         return Path(override)
     root = app_root()
-    if getattr(sys, "frozen", False) and (sys.platform == "darwin" or not _writable(root)):
+    if getattr(sys, "frozen", False) and (sys.platform == "darwin" or is_installed() or not _writable(root)):
         return user_data_dir()
     return root
 

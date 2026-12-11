@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v1.1.0</b> · Python 3.11.4+ · Windows / Linux / macOS · by <a href="https://github.com/LainX84">LainX84</a><br/>
+  <b>v1.2.0</b> · Python 3.11.4+ · Windows / Linux / macOS · by <a href="https://github.com/LainX84">LainX84</a><br/>
   <a href="#english">English</a> · <a href="#italiano">Italiano</a>
 </p>
 
@@ -60,6 +60,24 @@ models you can actually run at home, including **MoE models** that fit in an 8 G
 - **Fix what the report lists** – a side-by-side editor shows original and translation of every flagged segment;
   corrections go straight into the EPUB and are remembered for future translations.
 - **Book queue** – add several volumes and let them translate one after another.
+- **Chapters told by other characters** *(1.2.0)* – point-of-view headers (`—Miyuki’s Perspective—`, `Side: Kondo`,
+  `美雪視点`) are recognised, so female narrators get feminine agreement even when the main narrator is male.
+- **Japanese honorifics per book** *(1.2.0)* – keep them (*Tanaka-san*) or adapt them to the target language, from
+  the *Story context* page.
+- **Checks on the result** *(1.2.0)* – spell check for Italian, English, French, Spanish, Portuguese, German and Dutch,
+  and an optional [epubcheck](https://github.com/w3c/epubcheck) validation (if installed) that reports only the errors
+  the original did not have.
+- **Sessions you can resume** *(1.2.0)* – the running translation is remembered: after closing the
+  program or a power cut, **Resume** picks it up where it stopped. An optional time limit suspends the work at the end
+  of a batch (and can stop the built-in engine to free the GPU); resuming follows the same steps as a single run (same batches, context and memory keys).
+- **Read while it translates** *(1.2.0)* – *Read the translated part…* opens a built-in reader on a preview EPUB with
+  what has already been translated and the original text for the rest, without calling the model.
+- **Action at the end** *(1.2.0)* – nothing, quit ShioriShift, shut down or put the computer to sleep, after a
+  countdown you can cancel.
+- **Monitor** *(1.2.0)* – a page with translation statistics (tokens/s, segments per minute, estimated time left,
+  retries) and CPU, RAM, GPU, VRAM and temperatures, with charts.
+- **Model and engine updates** *(1.2.0)* – checks (also automatically, once a day) whether your GGUF models changed on
+  Hugging Face and whether a new llama.cpp or Ollama version is out.
 - **Translation-specific models** – TranslateGemma is used with its own official prompt format.
 - **Measured speeds** – benchmark your models on your PC instead of relying on estimates.
 - **Italian / English interface**, **light / dark / system theme**.
@@ -92,9 +110,18 @@ like Japanese writing and the right page has horizontal lines like Western text.
 
 ### Quick start
 
-**Ready-made executable** – download the archive for your system from the
-[latest release](https://github.com/LainX84/ShioriShift/releases/latest) (Windows, Linux, macOS Intel, macOS Apple Silicon), extract it and start
-`ShioriShift`. No Python needed.
+**Ready-made executable** – from the [latest release](https://github.com/LainX84/ShioriShift/releases/latest)
+(Windows, Linux, macOS Intel, macOS Apple Silicon). No Python needed.
+- *Windows, installer* (`…-windows-x64-setup.exe`): installs ShioriShift for your user (no administrator rights; it can
+  also install for all users), with Start menu entry and optional desktop icon. Models, memory, settings and logs live
+  in `%LOCALAPPDATA%\ShioriShift`, separate from the program: updating or uninstalling keeps them (the uninstaller
+  asks whether to delete them).
+- *Windows, portable* (`…-windows-x64.zip`): extract it anywhere (even a USB drive) and start `ShioriShift.exe`; data
+  stays in the same folder. To move from the portable version to the installer, copy the `LLM`, `config`, `cache` and
+  `epub_context` folders into `%LOCALAPPDATA%\ShioriShift`.
+- *Windows SmartScreen*: the executables are not signed, so the first time Windows may show "Windows protected your
+  PC": click **More info → Run anyway**.
+- *Linux and macOS*: extract the archive and start `ShioriShift`.
 - *macOS*: the app is not signed by Apple. The first time, right-click **ShioriShift.app → Open → Open**
   (or run `xattr -dr com.apple.quarantine ShioriShift.app`). Data is stored in `~/Library/Application Support/ShioriShift`.
 - *Linux*: if the window does not open, install the Qt XCB libraries (Debian/Ubuntu: `sudo apt install libxcb-cursor0`).
@@ -151,6 +178,10 @@ The optional online series lookup (off by default) sends only the series title a
 Wikipedia and Fandom, never the text of the book; answers are cached in `cache/web/`.
 The update check (at most once a day, can be turned off in *Settings → Updates*) only asks `api.github.com` for the
 list of ShioriShift releases; nothing is downloaded or installed automatically.
+The model and engine update check (1.2.0; at most once a day, two options in *Settings*) asks Hugging Face for the
+file list of the repositories your models come from, `api.github.com` for the latest llama.cpp and Ollama releases,
+and, only when you ask from the *Engine* page, the Ollama registry for the model you use with Ollama. It sends no book text, and a new version is downloaded
+only when you ask for it.
 
 ### Development
 
@@ -160,11 +191,12 @@ pip install -r requirements.txt pytest ruff
 pytest                     # automated tests, no model needed
 ruff check app             # lint
 python "ShioriShift.pyw"
-pyinstaller ShioriShift.spec   # executable for the current system in dist/ (Windows: ./build.ps1)
+pyinstaller ShioriShift.spec   # executable for the current system in dist/ (Windows: ./build.ps1, with the installer: ./build.ps1 -Installer)
 ```
 
 GitHub Actions runs the tests on Windows, Linux and macOS for every push and pull request. Pushing a tag such as
-`v1.1.0` builds the executables for all four platforms and publishes them in a GitHub release.
+`v1.2.0` builds the executables for all four platforms (plus the Windows installer, with Inno Setup) and publishes
+them in a GitHub release, with the notes taken from `CHANGELOG.md` (`tools/release_notes.py`).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -176,6 +208,23 @@ See [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) and [CONTRIBUTING.md]
 - **Segments in the report** – usually formatting tags lost by small models: the text is translated and the
   formatting was fixed automatically.
 - **Error 400 with LM Studio** – raise the model “Context Length” in LM Studio to at least 8192.
+- **No CPU temperature on the Monitor page (Windows)** – ShioriShift first tries the Windows "Thermal Zone
+  Information" counter (no administrator rights needed, but many desktop PCs do not provide it, and on some it is the
+  motherboard rather than the CPU: the tooltip of the value shows the source). For a reliable value start
+  [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) as administrator and leave it
+  running, or enable *Options → Remote Web Server* (port 8085) in it; OpenHardwareMonitor works too. ShioriShift
+  looks for a source again every 5 minutes, so there is no need to restart it. GPU temperature and power come from
+  `nvidia-smi` (NVIDIA) or, on Linux, from sysfs (AMD).
+- **The computer does not shut down or go to sleep at the end** – the command needs the right permissions: on Linux
+  `systemctl` works from a local graphical session (not over SSH without one); on macOS the first shutdown asks for
+  permission to control *System Events* (allow it); on Windows another program with unsaved data can block the shutdown,
+  and sleep fails if it is disabled in the power settings. On PCs with *Modern Standby* the computer enters that
+  state instead of classic sleep and can wake up by itself. If the command fails ShioriShift warns you; the
+  translation is saved anyway.
+- **Updating a model fails with "file in use"** – stop the built-in engine (or the program using the model) and try
+  again: the new file is already downloaded and is reused.
+- **Updating Ollama** – ShioriShift only tells you a new version exists: update Ollama with its own installer (or
+  the way you installed it), and update its models with `ollama pull <model>`.
 
 <a id="disclaimer"></a>
 ### Disclaimer
@@ -199,7 +248,8 @@ published in English in the United States but not in Italy, bought as ebooks fro
 ### Credits
 
 Created by **[LainX84](https://github.com/LainX84)**. Inference by llama.cpp (MIT), UI with Qt / PySide6 (LGPL).
-Models are downloaded from Hugging Face and each one keeps its own license.
+Models are downloaded from Hugging Face and each one keeps its own license. Spell-check word lists from
+[wordfreq](https://github.com/rspeer/wordfreq) (CC BY-SA 4.0).
 
 ### License
 
@@ -237,6 +287,26 @@ degli esperti.
 - **Correggi ciò che il report segnala** – un editor affiancato mostra originale e traduzione di ogni segmento
   segnalato; le correzioni finiscono direttamente nell'EPUB e vengono ricordate per le traduzioni future.
 - **Coda di libri** – aggiungi più volumi e lasciali tradurre uno dopo l'altro.
+- **Capitoli narrati da altri personaggi** *(1.2.0)* – le intestazioni di punto di vista (`—Miyuki’s Perspective—`,
+  `Side: Kondo`, `美雪視点`) vengono riconosciute, così le narratrici concordano al femminile anche quando il
+  narratore principale è maschio.
+- **Onorifici giapponesi per libro** *(1.2.0)* – mantenerli (*Tanaka-san*) o adattarli alla lingua d'arrivo, dalla
+  pagina *Contesto della storia*.
+- **Controlli sul risultato** *(1.2.0)* – controllo ortografico per italiano, inglese, francese, spagnolo, portoghese,
+  tedesco e olandese, e validazione facoltativa con [epubcheck](https://github.com/w3c/epubcheck) (se installato)
+  che segnala solo gli errori che l'originale non aveva.
+- **Sessioni riprendibili** *(1.2.0)* – la traduzione in corso viene ricordata: dopo la chiusura del
+  programma o un'interruzione di corrente, **Riprendi** la fa ripartire da dove si era fermata. Un limite di tempo
+  facoltativo sospende il lavoro alla fine di un lotto (e può spegnere il motore integrato per liberare la GPU);
+  riprendendo si seguono gli stessi passi di una corsa unica (stessi lotti, contesto e chiavi della memoria).
+- **Leggi mentre traduce** *(1.2.0)* – *Leggi la parte tradotta…* apre in un lettore integrato un EPUB di anteprima con
+  ciò che è già tradotto e il testo originale per il resto, senza chiamare il modello.
+- **Azione al termine** *(1.2.0)* – nessuna, chiudi ShioriShift, spegni o sospendi il computer, dopo un conto alla
+  rovescia che si può annullare.
+- **Monitor** *(1.2.0)* – una pagina con le statistiche della traduzione (token/s, segmenti al minuto, tempo residuo
+  stimato, nuovi tentativi) e CPU, RAM, GPU, VRAM e temperature, con grafici.
+- **Aggiornamenti di modelli e motore** *(1.2.0)* – controlla (anche in automatico, una volta al giorno) se i tuoi
+  modelli GGUF sono cambiati su Hugging Face e se è uscita una nuova versione di llama.cpp o di Ollama.
 - **Modelli specifici per la traduzione** – TranslateGemma viene usato con il suo formato di prompt ufficiale.
 - **Velocità misurate** – misura i tuoi modelli sul tuo PC invece di affidarti alle stime.
 - **Interfaccia in italiano / inglese**, **tema chiaro / scuro / di sistema**.
@@ -271,8 +341,18 @@ verticali come la scrittura giapponese e quella destra righe orizzontali come un
 
 ### Avvio rapido
 
-**Eseguibile pronto** – scarica l'archivio per il tuo sistema dall'[ultima release](https://github.com/LainX84/ShioriShift/releases/latest)
-(Windows, Linux, macOS Intel, macOS Apple Silicon), estrailo e avvia `ShioriShift`. Python non serve.
+**Eseguibile pronto** – dall'[ultima release](https://github.com/LainX84/ShioriShift/releases/latest)
+(Windows, Linux, macOS Intel, macOS Apple Silicon). Python non serve.
+- *Windows, installazione* (`…-windows-x64-setup.exe`): installa ShioriShift per il tuo utente (senza diritti di
+  amministratore; si può anche installare per tutti gli utenti), con la voce nel menu Start e l'icona sul desktop
+  facoltativa. Modelli, memoria, impostazioni e log stanno in `%LOCALAPPDATA%\ShioriShift`, separati dal programma:
+  aggiornando o disinstallando restano (la disinstallazione chiede se eliminarli).
+- *Windows, portabile* (`…-windows-x64.zip`): estrailo dove vuoi (anche su una chiavetta) e avvia `ShioriShift.exe`;
+  i dati restano nella stessa cartella. Per passare dalla portabile all'installazione copia le cartelle `LLM`,
+  `config`, `cache` ed `epub_context` in `%LOCALAPPDATA%\ShioriShift`.
+- *SmartScreen di Windows*: gli eseguibili non sono firmati, quindi la prima volta Windows può mostrare «PC protetto
+  da Windows»: fai clic su **Ulteriori informazioni → Esegui comunque**.
+- *Linux e macOS*: estrai l'archivio e avvia `ShioriShift`.
 - *macOS*: l'app non è firmata da Apple. La prima volta fai clic destro su **ShioriShift.app → Apri → Apri**
   (oppure `xattr -dr com.apple.quarantine ShioriShift.app`). I dati stanno in `~/Library/Application Support/ShioriShift`.
 - *Linux*: se la finestra non si apre installa le librerie Qt XCB (Debian/Ubuntu: `sudo apt install libxcb-cursor0`).
@@ -330,6 +410,10 @@ La ricerca online della serie (facoltativa, disattivata di serie) invia ad AniLi
 della serie e i nomi delle pagine della wiki, mai il testo del libro; le risposte restano in cache in `cache/web/`.
 La verifica aggiornamenti (al massimo una volta al giorno, disattivabile in *Impostazioni → Aggiornamenti*) chiede
 soltanto ad `api.github.com` l'elenco delle release di ShioriShift; nulla viene scaricato o installato da solo.
+Il controllo degli aggiornamenti di modelli e motore (1.2.0; al massimo una volta al giorno, due opzioni in
+*Impostazioni*) chiede a Hugging Face l'elenco dei file dei repository da cui provengono i tuoi modelli, ad
+`api.github.com` le ultime release di llama.cpp e di Ollama e, solo quando lo chiedi dalla pagina *Motore*, al registro di Ollama il modello che usi con Ollama. Non
+invia il testo dei libri, e una nuova versione si scarica solo quando lo chiedi tu.
 
 ### Sviluppo
 
@@ -339,11 +423,12 @@ pip install -r requirements.txt pytest ruff
 pytest                     # test automatici, nessun modello necessario
 ruff check app             # controllo del codice
 python "ShioriShift.pyw"
-pyinstaller ShioriShift.spec   # eseguibile per il sistema in uso in dist/ (Windows: ./build.ps1)
+pyinstaller ShioriShift.spec   # eseguibile per il sistema in uso in dist/ (Windows: ./build.ps1, con il setup: ./build.ps1 -Installer)
 ```
 
-GitHub Actions esegue i test su Windows, Linux e macOS a ogni push e pull request. Pubblicando un tag come `v1.1.0`
-vengono creati gli eseguibili per le quattro piattaforme e pubblicati in una release di GitHub.
+GitHub Actions esegue i test su Windows, Linux e macOS a ogni push e pull request. Pubblicando un tag come `v1.2.0`
+vengono creati gli eseguibili per le quattro piattaforme (più il setup per Windows, con Inno Setup) e pubblicati in una
+release di GitHub, con le note prese da `CHANGELOG.md` (`tools/release_notes.py`).
 
 Vedi [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) e [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -356,6 +441,23 @@ Vedi [ARCHITECTURE.md](ARCHITECTURE.md), [SPEC.MD](SPEC.MD) e [CONTRIBUTING.md](
 - **Segmenti nel report** – di solito tag di formattazione persi dai modelli piccoli: il testo è tradotto e la
   formattazione è stata corretta automaticamente.
 - **Errore 400 con LM Studio** – porta la “Context Length” del modello in LM Studio ad almeno 8192.
+- **Nessuna temperatura della CPU nella pagina Monitor (Windows)** – ShioriShift prova prima il contatore «Thermal
+  Zone Information» di Windows (non servono i diritti di amministratore, ma molti PC desktop non lo forniscono e su
+  alcuni misura la scheda madre invece della CPU: il tooltip del valore indica la fonte). Per un valore affidabile
+  avvia [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) come amministratore e
+  lascialo in esecuzione, oppure attiva al suo interno *Opzioni → Remote Web Server* (porta 8085); va bene anche
+  OpenHardwareMonitor. ShioriShift cerca di nuovo una fonte ogni 5 minuti, quindi non serve riavviarlo. Temperatura
+  e consumo della GPU vengono da `nvidia-smi` (NVIDIA) o, su Linux, da sysfs (AMD).
+- **Il computer non si spegne o non si sospende al termine** – il comando richiede i permessi giusti: su Linux
+  `systemctl` funziona da una sessione grafica locale (non via SSH senza sessione); su macOS al primo spegnimento il
+  sistema chiede il permesso di controllare *System Events* (concedilo); su Windows un altro programma con dati
+  non salvati può bloccare lo spegnimento, e la sospensione fallisce se è disattivata nelle opzioni di risparmio
+  energia. Sui PC con *Modern Standby* il computer entra in quello stato invece della sospensione classica e può
+  risvegliarsi da solo. Se il comando fallisce ShioriShift avvisa; la traduzione è comunque salvata.
+- **L'aggiornamento di un modello fallisce con «file in uso»** – ferma il motore integrato (o il programma che usa il
+  modello) e riprova: il nuovo file è già scaricato e viene riusato.
+- **Aggiornare Ollama** – ShioriShift segnala soltanto che c'è una nuova versione: aggiorna Ollama con il suo
+  programma di installazione (o nel modo in cui l'hai installato), e i suoi modelli con `ollama pull <modello>`.
 
 <a id="avvertenze-legali"></a>
 ### Avvertenze legali
@@ -379,7 +481,8 @@ pubblicate in inglese negli Stati Uniti ma non in Italia, acquistate in formato 
 ### Riconoscimenti
 
 Creato da **[LainX84](https://github.com/LainX84)**. Inferenza con llama.cpp (MIT), interfaccia con Qt / PySide6
-(LGPL). I modelli vengono scaricati da Hugging Face e ognuno mantiene la propria licenza.
+(LGPL). I modelli vengono scaricati da Hugging Face e ognuno mantiene la propria licenza. Elenchi di parole del
+controllo ortografico da [wordfreq](https://github.com/rspeer/wordfreq) (CC BY-SA 4.0).
 
 ### Licenza
 

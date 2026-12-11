@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
+import json
 import logging
 from pathlib import Path
 import re
@@ -26,6 +27,18 @@ ProgressCallback = Callable[[int, int, str], None]  # (scaricati, totali, messag
 
 class HubError(Exception):
     pass
+
+
+def safe_remote_name(path: str) -> str:
+    """Nome locale (ultimo segmento) di un file remoto; HubError se il percorso è sospetto.
+
+    Rifiuta nomi vuoti e percorsi con ``\\``, ``:`` o segmenti ``..``/``.``: scriverebbero fuori dalla
+    cartella del modello (o su un flusso/unità di Windows)."""
+    parts = path.split("/")
+    name = parts[-1]
+    if not name or "\\" in path or ":" in path or "\x00" in path or any(p in ("..", ".") for p in parts):
+        raise HubError(t("Nome di file remoto non valido: {name}", name=repr(path)))
+    return name
 
 
 @dataclass(slots=True)
@@ -81,6 +94,11 @@ class HuggingFaceHub:
         for entry in resp.json():
             path = entry.get("path", "")
             if entry.get("type") == "file" and path.lower().endswith(".gguf"):
+                try:
+                    safe_remote_name(path)
+                except HubError:
+                    log.warning("File remoto ignorato (nome non valido): %r", path)
+                    continue
                 lfs = entry.get("lfs") or {}
                 size = int(lfs.get("size") or entry.get("size") or 0)
                 oid = str(lfs.get("oid") or lfs.get("sha256") or "").lower()
@@ -124,25 +142,117 @@ class HuggingFaceHub:
         dest_dir: Path,
         progress: ProgressCallback | None = None,
         cancel: threading.Event | None = None,
+        overwrite: bool = False,
+        target_dir: Path | None = None,
     ) -> Path:
-        """Scarica i file indicati in dest_dir/<repo>; ritorna il percorso del primo file."""
-        target_dir = Path(dest_dir) / repo.replace("/", "__")
+        """Scarica i file indicati in dest_dir/<repo>; ritorna il percorso del primo file.
+
+        ``overwrite=True`` riscarica anche i file già presenti (aggiornamento di un modello): il nuovo
+        file si scrive in ``<nome>.part`` e, solo dopo il controllo di dimensione e SHA-256, sostituisce
+        il vecchio con ``replace``; fino a quel momento il vecchio file resta intatto e utilizzabile.
+        Un'interruzione non lascia mai un GGUF a metà. ATTENZIONE: la sostituzione finale non è possibile
+        (su Windows dà «file in uso») se llama-server ha il modello aperto: chi chiama deve fermare il
+        motore integrato (``BuiltinLlamaClient.stop()``) prima di aggiornare il modello in uso. Se la
+        sostituzione fallisce, il ``.part`` completo resta sul disco e un nuovo tentativo lo riusa.
+
+        ``target_dir`` forza la cartella di destinazione (di default ``dest_dir/<owner>__<nome>``).
+        A fine download di ogni file, il registro ``.shiorishift_models.json`` viene aggiornato."""
+        target_dir = Path(target_dir) if target_dir is not None else Path(dest_dir) / repo.replace("/", "__")
         target_dir.mkdir(parents=True, exist_ok=True)
         total = sum(f.size for f in files) or 1
         done_before = 0
         first: Path | None = None
-        for f in files:
-            dest = target_dir / f.path.split("/")[-1]
+        dests = [target_dir / safe_remote_name(f.path) for f in files]  # prima di toccare il disco
+        if overwrite:
+            return self._download_atomic(repo, files, dests, dest_dir, total, progress, cancel)
+        for f, dest in zip(files, dests):
             first = first or dest
             if dest.exists() and (f.size == 0 or dest.stat().st_size == f.size):
                 done_before += dest.stat().st_size
                 continue
-            self._download_file(repo, f, dest, total, done_before, progress, cancel)
+            revision = self._download_file(repo, f, dest, total, done_before, progress, cancel)
+            self._register(Path(dest_dir), repo, f, dest, revision)
             done_before += f.size
         if progress:
             progress(total, total, t("Download completato"))
         assert first is not None
         return first
+
+    def _download_atomic(
+        self,
+        repo: str,
+        files: list[RemoteFile],
+        dests: list[Path],
+        dest_dir: Path,
+        total: int,
+        progress: ProgressCallback | None,
+        cancel: threading.Event | None,
+    ) -> Path:
+        """Aggiornamento: scarica e verifica TUTTE le parti in ``.part``, poi le sostituisce di seguito.
+
+        Fino alla fine il modello sul disco è interamente quello vecchio. Se una sostituzione fallisce
+        (file in uso) le parti non ancora sostituite restano come ``.part`` verificati: il tentativo
+        successivo non riscarica nulla (né i ``.part`` completi, né le parti già sostituite)."""
+        done_before = 0
+        pending: list[tuple[RemoteFile, Path, str]] = []
+        for f, dest in zip(files, dests):
+            if self._already_updated(Path(dest_dir), f, dest):
+                done_before += f.size
+                continue
+            revision = self._download_file(repo, f, dest, total, done_before, progress, cancel, commit=False)
+            pending.append((f, dest, revision))
+            done_before += f.size
+        for f, dest, revision in pending:
+            self._commit_part(dest)
+            self._register(Path(dest_dir), repo, f, dest, revision)
+        if progress:
+            progress(total, total, t("Download completato"))
+        return dests[0]
+
+    @staticmethod
+    def _already_updated(models_dir: Path, f: RemoteFile, dest: Path) -> bool:
+        """Parte già sostituita da un tentativo precedente: il registro ha l'impronta remota e il file coincide."""
+        if not f.sha256 or not dest.exists():
+            return False
+        part = dest.with_suffix(dest.suffix + ".part")
+        if part.exists():
+            return False
+        try:
+            from app.models.model_updates import _key, _trusted_sha, load_registry
+
+            entry = load_registry(models_dir).get(_key(models_dir, dest))
+            return _trusted_sha(entry, dest) == f.sha256
+        except Exception:  # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _verified_path(part: Path) -> Path:
+        return part.with_name(part.name + ".verified")
+
+    def _reuse_part(self, f: RemoteFile, part: Path) -> str | None:
+        """Revisione registrata se esiste un ``.part`` completo già verificato per ``f``; altrimenti None."""
+        mark = self._verified_path(part)
+        try:
+            data = json.loads(mark.read_text(encoding="utf-8"))
+            if (part.exists() and f.size and part.stat().st_size == f.size == data.get("size")
+                    and data.get("sha256", "") == f.sha256):
+                return str(data.get("revision", ""))
+        except (OSError, ValueError, AttributeError):
+            pass
+        return None
+
+    @staticmethod
+    def _commit_part(dest: Path) -> None:
+        part = dest.with_suffix(dest.suffix + ".part")
+        try:
+            part.replace(dest)
+        except OSError as exc:
+            # su Windows: il vecchio file è aperto da llama-server (o da un antivirus). Il .part è completo
+            # e verificato: resta dov'è, così il tentativo successivo salta il download.
+            raise HubError(t("Impossibile sostituire {name}: il file è in uso (ferma il motore integrato e riprova).",
+                             name=dest.name)) from exc
+        part.with_name(part.name + ".etag").unlink(missing_ok=True)
+        part.with_name(part.name + ".verified").unlink(missing_ok=True)
 
     def _download_file(
         self,
@@ -153,9 +263,20 @@ class HuggingFaceHub:
         offset: int,
         progress: ProgressCallback | None,
         cancel: threading.Event | None,
-    ) -> None:
+        commit: bool = True,
+    ) -> str:
+        """Scarica ``f`` in ``dest``; ritorna la revisione (commit) del repository se il server la indica.
+
+        Con ``commit=False`` si ferma al ``.part`` verificato (marcato in ``.verified``) senza sostituire ``dest``;
+        un ``.part`` già completo e verificato non viene riscaricato."""
         url = f"{self.endpoint}/{repo}/resolve/main/{quote(f.path)}?download=true"
+        revision = ""
         part = dest.with_suffix(dest.suffix + ".part")
+        if not commit:
+            reused = self._reuse_part(f, part)
+            if reused is not None:
+                return reused
+            self._verified_path(part).unlink(missing_ok=True)
         # ETag del file remoto con cui è iniziato il .part: con If-Range il server riprende solo se
         # il file non è cambiato, altrimenti rimanda il file intero (e il .part si riscrive da capo).
         etag_file = part.with_name(part.name + ".etag")
@@ -190,6 +311,7 @@ class HuggingFaceHub:
                     if resp.status_code in (401, 403):
                         raise HubError(t("Download negato: accetta la licenza del modello su huggingface.co e imposta un token HF."))
                     resp.raise_for_status()
+                    revision = resp.headers.get("X-Repo-Commit", "") or revision
                     if have and resp.status_code != 206:
                         have = 0  # il server non supporta la ripresa o il file è cambiato
                         from_zero += 1
@@ -245,8 +367,21 @@ class HuggingFaceHub:
                 self._discard(part, etag_file)
                 raise HubError(t("Il file {name} scaricato è danneggiato (impronta SHA-256 diversa): riprova il download.",
                                  name=dest.name))
-        part.replace(dest)
-        etag_file.unlink(missing_ok=True)
+        if not commit:
+            self._verified_path(part).write_text(
+                json.dumps({"size": size, "sha256": f.sha256, "revision": revision}), encoding="utf-8")
+            return revision
+        self._commit_part(dest)
+        return revision
+
+    def _register(self, models_dir: Path, repo: str, f: RemoteFile, dest: Path, revision: str) -> None:
+        """Annota il file scaricato nel registro dei modelli (mai un errore fatale per il download)."""
+        try:
+            from app.models.model_updates import record_download
+
+            record_download(models_dir, repo, f, dest, revision)
+        except Exception:  # noqa: BLE001
+            log.warning("Registro dei modelli non aggiornato per %s", dest.name, exc_info=True)
 
     @staticmethod
     def _discard(part: Path, etag_file: Path) -> None:
